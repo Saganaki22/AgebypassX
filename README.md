@@ -10,7 +10,7 @@ A lightweight Tampermonkey userscript designed to modify X/Twitter's client-side
 
 This release moves from feature-flag patching to **per-content media patching**, verified live on X's current build. It also adds an on-page diagnostics panel.
 
-### 🖼️ Media opens without a View click
+### Media opens without a View click
 
 X now labels individual posts rather than relying on the feature switches earlier versions targeted. AgebypassX 2.5.0 patches that per-post data before the frontend renders it:
 
@@ -19,11 +19,11 @@ X now labels individual posts rather than relying on the feature switches earlie
 
 Both apply inline in the timeline, in the photo viewer (`/photo/N` permalinks), and to content loaded through in-app navigation — no refresh needed. Warnings are preserved when X withholds the media itself, and the separate profile warning on user accounts is deliberately left alone.
 
-### 📊 Diagnostics panel
+### Diagnostics panel
 
 Click the status dot to open an on-page panel showing hook health, whether initial state and known flags were observed, verified flag changes, and errors. **Refresh** updates the snapshot; **Escape** or **Close** dismisses it. The full counters still print to the console, now including `media warnings removed` and `content blur cleared`.
 
-### 🧪 Verified live on December 1, 2026
+### Verified live on December 1, 2026
 
 On the current X build, with wire-level confirmation of what the server sends:
 
@@ -35,7 +35,7 @@ On the current X build, with wire-level confirmation of what the server sends:
 
 The server sends the full media URL marked `Available` alongside an `AgeVerificationPrompt` interstitial — the content is labeled, not withheld — which is exactly the case this release handles. The simulated-browser suite grew from 29 to **50 tests**, all passing. See [the test report](TEST-RESULTS.md) for the earlier release's environment and limits.
 
-## ⚠️ A note on maintenance
+## A note on maintenance
 
 This project is getting harder to maintain. X does not disclose how it decides to restrict content, and that decision is no longer a single feature switch. Based on what we observe, we suspect a combination of factors influences it:
 
@@ -74,7 +74,7 @@ The script runs entirely inside your browser. It does not send data to external 
 
 ---
 
-## 🚀 Installation
+## Installation
 
 ### Recommended Setup
 
@@ -93,7 +93,7 @@ so its hooks are installed as early as possible.
 
 ---
 
-## 🔒 Privacy
+## Privacy
 
 AgebypassX is designed to operate entirely locally.
 
@@ -114,7 +114,7 @@ The full source code is available for inspection.
 
 ---
 
-## ⚙️ How It Works
+## How It Works
 
 Modern X/Twitter pages receive application configuration and feature information through several different state and response paths.
 
@@ -204,7 +204,7 @@ Both are display flags only: the server already sends the media URL marked `Avai
 
 ---
 
-## 🔢 Type-Preserving Feature Writes
+## Type-Preserving Feature Writes
 
 X may represent feature-switch values using different types.
 
@@ -240,7 +240,7 @@ This avoids breaking frontend code which performs strict comparisons against the
 
 ---
 
-## ✅ Verified Writes
+## Verified Writes
 
 Feature writes are verified instead of assuming that assignment succeeded.
 
@@ -270,7 +270,7 @@ Successful writes are recorded separately from failed writes in the diagnostics.
 
 ---
 
-## 🎂 Birthdate Handling
+## Birthdate Handling
 
 AgebypassX also patches compatible client-side `birthdate` objects to an adult date:
 
@@ -304,7 +304,7 @@ Missing birthdate fields are filled using numeric values.
 
 ---
 
-## 🧩 Interception Layers
+## Interception Layers
 
 ### 1. `__INITIAL_STATE__`
 
@@ -436,7 +436,7 @@ and patches media fields in those results before the router or the stream reads 
 
 ---
 
-## ⚡ Performance
+## Performance
 
 AgebypassX is designed to avoid blindly scanning everything X creates.
 
@@ -470,7 +470,7 @@ Patching occurs only when one of the hooked data paths is triggered.
 
 ---
 
-## 🔁 SPA Navigation Support
+## SPA Navigation Support
 
 X is a Single Page Application.
 
@@ -488,7 +488,7 @@ This gives cycle protection during one traversal while still allowing the same s
 
 ---
 
-## 🎭 Native Function Compatibility
+## Native Function Compatibility
 
 AgebypassX wraps several native JavaScript functions.
 
@@ -529,13 +529,13 @@ There is no evidence that this is required for current functionality, and avoidi
 
 ---
 
-## 🟢 Status Indicator
+## Status Indicator
 
 AgebypassX displays a small status indicator in the top-right corner.
 
 ### Green Dot
 
-🟢 **ACTIVE**
+**ACTIVE**
 
 The current interception and traversal system is operating without a detected traversal/hook error.
 
@@ -543,7 +543,7 @@ A successful later gated patch can restore the indicator to green after a transi
 
 ### Red Dot
 
-🔴 **ERROR**
+**ERROR**
 
 A hook installation or object traversal operation encountered an error.
 
@@ -573,7 +573,7 @@ Specific feature write failed
 
 ---
 
-## 📊 Diagnostics
+## Diagnostics
 
 Click the green or red dot to open the diagnostics panel and print the detailed counters to the browser console. The panel shows hook health, whether initial state and known flags were observed, verified flag changes, and errors for the current page load. Select **Refresh** to update the snapshot.
 
@@ -633,7 +633,7 @@ This helps identify which interception paths are actually being used by the curr
 
 ---
 
-## 🎯 Feature Diagnostics
+## Feature Diagnostics
 
 Three counters are tracked for every known target flag.
 
@@ -723,7 +723,7 @@ Possible explanations include:
 
 ---
 
-## 🎂 Birthdate Diagnostics
+## Birthdate Diagnostics
 
 Birthdate handling has its own counters:
 
@@ -747,7 +747,7 @@ Number of individual birthdate field writes which threw or failed read-back veri
 
 ---
 
-## 🔎 Related-Flag Discovery
+## Related-Flag Discovery
 
 AgebypassX also includes a lightweight diagnostic scanner which looks for potentially related keys containing terms such as:
 
@@ -782,7 +782,7 @@ The `found = 0` counters remain an important signal when investigating possible 
 
 ---
 
-## 🖱️ Diagnostics Example
+## Diagnostics Example
 
 Click the status dot and open DevTools Console.
 
@@ -847,7 +847,7 @@ Actual values depend on:
 
 ---
 
-## ⌨️ Indicator Hotkey
+## Indicator Hotkey
 
 Press:
 
@@ -885,7 +885,7 @@ A `MutationObserver` watches direct children of the document, root, head and bod
 
 ---
 
-## 🛠️ Troubleshooting
+## Troubleshooting
 
 ### No Indicator Appears
 
@@ -984,7 +984,7 @@ The diagnostic counters are designed to make these cases easier to identify.
 
 ---
 
-## 🌐 Browser Compatibility
+## Browser Compatibility
 
 AgebypassX has primarily been tested with Chromium-based browsers.
 
@@ -1007,7 +1007,7 @@ and falls back to the hardcoded script version if unavailable.
 
 ---
 
-## 🧪 Simulated Browser Tests
+## Simulated Browser Tests
 
 Development requires Node.js 20.19+, 22.13+, or 24+ within the supported major-version ranges in `package.json`.
 
@@ -1025,7 +1025,7 @@ These tests do not establish live X compatibility, visual rendering, userscript-
 
 ---
 
-## 🧪 Debugging
+## Debugging
 
 Open DevTools and filter for:
 
@@ -1067,7 +1067,7 @@ Console warning output is rate-limited to avoid excessive spam.
 
 ---
 
-## 🐛 Reporting Issues
+## Reporting Issues
 
 Bug reports are welcome.
 
@@ -1097,7 +1097,7 @@ Please remove personal information from screenshots or console output before pos
 
 ---
 
-## 🧑‍💻 Source Code
+## Source Code
 
 AgebypassX is open source.
 
@@ -1109,7 +1109,7 @@ The complete userscript can be inspected before installation.
 
 ---
 
-## 📜 License
+## License
 
 AgebypassX is licensed under the **MIT License**.
 
@@ -1119,7 +1119,7 @@ https://opensource.org/licenses/MIT
 
 ---
 
-## ⭐ Support & Contributions
+## Support & Contributions
 
 Feedback, bug reports, pull requests, and improvements are welcome.
 
@@ -1133,7 +1133,7 @@ If X changes its frontend architecture or feature configuration, reports contain
 
 ---
 
-# 🔄 Version History
+# Version History
 
 <details>
 <summary>Expand version history (v2.5.0–v1.0)</summary>
@@ -1157,7 +1157,7 @@ If X changes its frontend architecture or feature configuration, reports contain
 
 ## v2.4.0
 
-### 🔢 Type-Preserving Feature Writes
+### Type-Preserving Feature Writes
 
 Feature modifications now preserve X's existing representation.
 
@@ -1171,7 +1171,7 @@ number  → 1 / 0
 
 This improves compatibility with feature-switch structures that use strict type comparisons.
 
-### ✅ Verified Writes
+### Verified Writes
 
 Target-feature assignments are now read back after modification.
 
@@ -1190,7 +1190,7 @@ so diagnostics can distinguish between:
 - A successful modification.
 - A modification which threw or did not stick.
 
-### 📊 Advanced Diagnostics
+### Advanced Diagnostics
 
 Clicking the indicator now prints detailed diagnostics to the browser console.
 
@@ -1210,7 +1210,7 @@ Recent errors
 
 Known feature counters are pre-seeded with `0`, making features which were not encountered immediately visible.
 
-### 🎂 Verified Birthdate Patching
+### Verified Birthdate Patching
 
 Birthdate handling now uses:
 
@@ -1226,7 +1226,7 @@ birthdate.changed
 birthdate.failed
 ```
 
-### 🧠 Improved Status Model
+### Improved Status Model
 
 The indicator now separates:
 
@@ -1244,13 +1244,13 @@ A transient hook/traversal error can recover to green after a genuinely successf
 
 Unrelated `JSON.parse`, `Object.assign`, or response activity cannot falsely clear an error state.
 
-### 🔁 Patch Failure Propagation
+### Patch Failure Propagation
 
 Recursive traversal now propagates internal traversal failures back to the originating hook.
 
 A hook only reports successful recovery when its gated patch completed without a traversal error.
 
-### 🔎 Related-Key Diagnostics
+### Related-Key Diagnostics
 
 Added heuristic discovery of potentially related keys containing terms such as:
 
@@ -1281,7 +1281,7 @@ If capturing the existing property fails, AgebypassX leaves it untouched rather 
 
 Hooks 2–4 remain operational as fallback interception paths.
 
-### 🧹 Metadata Cleanup
+### Metadata Cleanup
 
 The current implementation is described accurately as application-state and parsed-response interception.
 
@@ -1291,7 +1291,7 @@ Webpack interception is not used or required by v2.4.0.
 
 ## v2.3.0
 
-### ⌨️ Indicator Hotkey
+### Indicator Hotkey
 
 Added:
 
@@ -1303,13 +1303,13 @@ to show or hide the status indicator.
 
 The preference persists locally across reloads.
 
-### ⚡ Performance Gate
+### Performance Gate
 
 Added a single-pass regular-expression gate for raw JSON payloads.
 
 Deep recursive walks are only performed when potentially relevant feature names are detected.
 
-### 🔍 Smarter Fetch Inspection
+### Smarter Fetch Inspection
 
 `Response.json()` results use a lightweight depth-limited structural scan before the full object patcher runs.
 
@@ -1319,7 +1319,7 @@ This substantially reduces unnecessary traversal of unrelated responses.
 
 ## v2.2.0
 
-### 🆕 `Response.json` Hook
+### `Response.json` Hook
 
 Added interception for:
 
@@ -1329,7 +1329,7 @@ Response.prototype.json
 
 because browser-native fetch response parsing can bypass an overridden `JSON.parse`.
 
-### 🔁 Re-Patch Support
+### Re-Patch Support
 
 Cycle detection became scoped to individual patch operations.
 
@@ -1341,7 +1341,7 @@ Improved indicator mounting for `document-start`.
 
 The indicator is automatically restored if the page removes it.
 
-### 🎭 Native Function Compatibility
+### Native Function Compatibility
 
 Wrapped native functions preserve their original:
 
@@ -1352,7 +1352,7 @@ Wrapped native functions preserve their original:
 
 values.
 
-### 🧩 GraphQL Feature Arrays
+### GraphQL Feature Arrays
 
 Added support for:
 
@@ -1367,7 +1367,7 @@ Added support for:
 
 ## v2.1.0
 
-### 🎯 Multi-Hook Architecture
+### Multi-Hook Architecture
 
 Introduced interception through:
 
@@ -1377,7 +1377,7 @@ Object.assign
 JSON.parse
 ```
 
-### 🚦 Status Indicator
+### Status Indicator
 
 Added the green/red status indicator.
 
@@ -1396,27 +1396,27 @@ Improved protection against:
 
 ## v1.3.0 — Webpack Edition
 
-### 🆕 Webpack Architecture
+### Webpack Architecture
 
 Introduced webpack chunk interception for the X frontend architecture used at the time.
 
-### 🎯 Enhanced Detection
+### Enhanced Detection
 
 Added targeting for sensitive-media-related frontend modules and queries.
 
-### 📊 Advanced Status
+### Advanced Status
 
 Added improved debugging and status information.
 
-### 🔧 Multiple Fallbacks
+### Multiple Fallbacks
 
 Added additional interception strategies for network and GraphQL-related paths.
 
-### 🎨 UI Improvements
+### UI Improvements
 
 Expanded the status indicator and debugging interface.
 
-### 🐛 Improved Debugging
+### Improved Debugging
 
 Added additional console information and debugging tools.
 
@@ -1451,7 +1451,7 @@ Added additional console information and debugging tools.
 
 ---
 
-## ⚠️ Disclaimer
+## Disclaimer
 
 AgebypassX is an independent open-source project and is not affiliated with, endorsed by, or associated with X Corp., Twitter, Tampermonkey, or Violentmonkey.
 
