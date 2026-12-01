@@ -1,0 +1,1466 @@
+# 🛡️ AgebypassX v2.5.0
+
+[English](README.md) | **简体中文**
+
+*最后更新：2026 年 12 月 1 日*
+
+一个轻量级的 Tampermonkey 用户脚本，直接在浏览器中修改 X/Twitter 客户端的年龄与敏感媒体状态。
+
+## 2.5.0 更新内容
+
+本次版本从修补功能开关转向**按内容修补媒体**，并在 X 当前版本上完成了真机验证。同时新增了页面内的诊断面板。
+
+### 🖼️ 无需点击 View，媒体直接打开
+
+X 现在不再依赖旧版本所针对的功能开关，而是对单条帖子进行标记。AgebypassX 2.5.0 会在前端渲染之前修补这些按帖子划分的数据：
+
+- 只要响应中已包含可用的 X 媒体，就移除**年龄验证插屏**（`blurred_image_interstitial`，即带有 **Show** 按钮的"Age-restricted adult content"拦截页）。
+- 通过把账户偏好 `display_sensitive_media` 设为 true、把帖子的 `legacy.possibly_sensitive` 设为 false，来清除**敏感内容模糊遮罩**（即带有 **View** 按钮的"The following media includes potentially sensitive content"提示）。
+
+以上两者在时间线内嵌视图、图片查看器（`/photo/N` 永久链接）以及通过应用内导航加载的内容上均生效——无需刷新。当 X 确实未下发媒体本身时，提示会保留；用户账户上单独的主页警告也会被刻意保留、不做处理。
+
+### 📊 诊断面板
+
+点击状态指示点即可打开页面内面板，显示钩子健康状况、是否观察到初始状态与已知开关、已校验的开关修改次数以及错误信息。**Refresh**（刷新）更新快照；**Escape** 或 **Close**（关闭）收起面板。完整的计数器仍会输出到控制台，现在新增了 `media warnings removed` 和 `content blur cleared`。
+
+### 🧪 2026 年 12 月 1 日真机验证
+
+在 X 当前版本上，并通过网络层抓包确认了服务器实际下发的数据：
+
+| 场景 | 结果 |
+| --- | --- |
+| `/photo/N` 永久链接，冷加载 | 图片直接可见；无 **Show**、无 **View** |
+| 帖子内嵌显示 | 媒体直接渲染；无模糊遮罩 |
+| 应用内导航进入主页时间线 | 流式加载的 4 条帖子全部无遮罩；无需刷新 |
+
+服务器在下发完整媒体 URL（标记为 `Available`）的同时，附带了一个 `AgeVerificationPrompt` 插屏——内容只是被"标记"而非被"扣留"——这正是本次版本所处理的情况。模拟浏览器测试集从 29 个增加到 **50 个**，全部通过。关于早期版本的测试环境与局限性，请参阅[测试报告](TEST-RESULTS.md)。
+
+## ⚠️ 关于维护的说明
+
+这个项目的维护正变得越来越困难。X 并未公开它如何决定限制内容，而这一决定也不再是单一的功能开关。根据我们的观察，我们怀疑以下因素的组合会影响它：
+
+- **地缘政治** —— 请求来自哪个国家/地区。
+- **账户年龄估算** —— X 认为该账户或其持有人年龄有多大。
+- **IP 地址** —— 网络来源与信誉。
+- **Cookie** —— 会话与追踪状态。
+
+由于这些都没有任何文档，X 的每一个版本都可能改变整个局面，每次修复都必须针对真实流量重新验证。诊断面板和计数器的存在，就是为了在出现问题时，让反馈报告能够精准定位是哪条路径停止了工作。
+
+## 💜 支持后续开发
+
+如果 AgebypassX 对你有帮助，请考虑支持让这一切持续运转的工作。通过以下任意方式捐款，都能让我继续维护这个项目：
+
+- **Ko-fi：** https://ko-fi.com/drbaph
+- **Stripe：** https://donate.stripe.com/14A14naG42SQbJo0gO6kg0h
+- **加密货币：** 收款地址列在 GitHub 账户主页上 —— https://github.com/Saganaki22
+
+衷心感谢大家。我们做这一切，是为了对抗审查。
+
+---
+
+AgebypassX v2.5.0 使用一套**多层状态拦截系统**，覆盖：
+
+- `window.__INITIAL_STATE__`
+- `Object.assign`
+- `JSON.parse`
+- `Response.prototype.json`
+- TanStack 页面水合引用（`window.$R.tsr`）
+
+在上述每一条路径上，它都会应用两类修补：下文所述的旧版**功能开关**写入，以及在当前版本中承担主要工作的**按内容媒体**写入。
+
+脚本完全在你的浏览器内部运行。它不会向外部服务器发送数据，不包含分析或追踪代码，也不会直接修改你的 X/Twitter 账户。
+
+> **注意：** 当前版本**不**使用 webpack chunk 拦截。现代版 AgebypassX 的工作方式是在 X 前端消费之前，拦截并修补应用状态和已解析的响应数据。
+
+---
+
+## 🚀 安装
+
+### 推荐步骤
+
+1. 安装 **Tampermonkey** 或其他兼容的用户脚本管理器。
+2. 安装 **AgebypassX** 用户脚本。
+3. 打开或重新加载 **X/Twitter**。
+4. 右上角应出现一个小的**绿色状态指示点**。
+
+脚本运行时机为：
+
+```text
+document-start
+```
+
+以便尽早安装钩子。
+
+---
+
+## 🔒 隐私
+
+AgebypassX 被设计为完全在本地运行。
+
+脚本：
+
+- **不会**向任何地方发送浏览数据。
+- **不会**访问外部 API 或服务器。
+- **不**包含分析代码。
+- **不**包含广告。
+- **不**包含遥测或追踪。
+- **不会**直接修改你的 X/Twitter 账户。
+- **不会**修改身份验证 Cookie。
+- 仅使用 `localStorage` 在本地保存指示器的显示偏好。
+
+一切都通过用户脚本在浏览器内部完成。
+
+完整源代码可供查阅。
+
+---
+
+## ⚙️ 工作原理
+
+现代 X/Twitter 页面通过多条不同的状态与响应路径接收应用配置和功能信息。
+
+AgebypassX 钩住这些路径，并在前端使用之前修补选定的客户端值。
+
+### 目标功能开关
+
+旧版机制会监视：
+
+```js
+rweb_age_assurance_flow_enabled
+age_verification_gate_enabled
+sensitive_tweet_warnings_enabled
+sensitive_media_settings_enabled
+grok_settings_age_restriction_enabled
+rweb_mvr_blurred_media_interstitial_enabled
+```
+
+期望的值为：
+
+```js
+{
+    rweb_age_assurance_flow_enabled: false,
+    age_verification_gate_enabled: false,
+    sensitive_tweet_warnings_enabled: false,
+    sensitive_media_settings_enabled: true,
+    grok_settings_age_restriction_enabled: false,
+    rweb_mvr_blurred_media_interstitial_enabled: false
+}
+```
+
+AgebypassX 支持多种功能状态形态。
+
+直接属性：
+
+```js
+{
+    sensitive_media_settings_enabled: true
+}
+```
+
+包装值：
+
+```js
+{
+    sensitive_media_settings_enabled: {
+        value: true
+    }
+}
+```
+
+GraphQL 风格的功能条目：
+
+```js
+{
+    feature: "sensitive_media_settings_enabled",
+    enabled: true
+}
+```
+
+修补器使用迭代式深度优先遍历和按次修补的 `WeakSet` 来搜索相关状态对象。深层状态不会消耗 JavaScript 调用栈，循环引用在每次修补中只会被访问一次。完整修补没有任意的嵌套深度上限。
+
+> **在 X 当前版本（2026 年 12 月）上，这六个开关中有五个已完全不再出现** —— 只有 `sensitive_media_settings_enabled` 仍然可见。它们被保留在脚本中以兼容旧版本和实验组，但真正在当下解锁媒体的，是下文的按内容修补。
+
+### 按内容修补媒体
+
+X 当前版本不再依赖那些开关，而是对单条帖子进行标记。AgebypassX 2.5.0 直接修补这些数据。
+
+年龄验证拦截页 —— **Show** 按钮：
+
+```js
+media_visibility_results: {
+    blurred_image_interstitial: { interstitial_action: "AgeVerificationPrompt" }
+}
+```
+
+只要帖子中的每一个媒体条目都具有可用的 X CDN URL，它就会从帖子包装对象和媒体条目中被移除。
+
+一键敏感内容模糊遮罩 —— **View** 按钮。两个显示标志会被翻转，并与功能开关一样保持类型不变：
+
+```text
+display_sensitive_media : "false"  →  "true"     （账户偏好）
+legacy.possibly_sensitive : true   →  false      （按帖子）
+```
+
+两者都只是显示标志：服务器本来就已经下发了标记为 `Available` 的媒体 URL。这里有两处刻意的限制。若 X 确实未下发某帖子的媒体，该帖子会保留提示，从而不会渲染出残缺的内容。而 `possibly_sensitive` 只在帖子的 `legacy` 对象上被修改 —— **用户**对象上的同一个键驱动的是单独的"Caution: this profile may include sensitive content"主页警告，它会被原样保留。
+
+---
+
+## 🔢 类型保持的功能写入
+
+X 可能使用不同的类型来表示功能开关的值。
+
+例如，一个值可能表现为：
+
+```js
+true
+```
+
+或：
+
+```js
+"true"
+```
+
+偶尔也可能是：
+
+```js
+1
+```
+
+AgebypassX v2.5.0 在应用期望的布尔状态时，会保持原有表示形式不变。
+
+示例：
+
+```text
+boolean → boolean
+string  → "true" / "false"
+number  → 1 / 0
+```
+
+这避免了破坏那些对原始值类型进行严格比较的前端代码。
+
+---
+
+## ✅ 校验写入
+
+功能写入会经过校验，而不是假定赋值已经成功。
+
+目标功能的修改使用校验写入流程：
+
+```text
+读取当前值
+         ↓
+确定类型正确的期望值
+         ↓
+尝试赋值
+         ↓
+回读该值
+         ↓
+确认新值确实生效
+```
+
+这能捕获诸如以下的情况：
+
+- 被冻结的对象。
+- 不可写的属性。
+- 会抛出异常的 setter。
+- 接受值却静默丢弃的 setter。
+- 意外的应用状态行为。
+
+成功的写入与失败的写入会在诊断中分别记录。
+
+---
+
+## 🎂 生日处理
+
+AgebypassX 还会将兼容的客户端 `birthdate` 对象修补为一个成年日期：
+
+```js
+{
+    year: 1990,
+    month: 1,
+    day: 1
+}
+```
+
+生日写入会：
+
+- 保持类型不变。
+- 赋值后进行校验。
+- 在诊断中独立计数。
+
+原有的数值保持为数值：
+
+```text
+1995 → 1990
+```
+
+原有的字符串保持为字符串：
+
+```text
+"1995" → "1990"
+```
+
+缺失的生日字段会用数值补齐。
+
+---
+
+## 🧩 拦截层
+
+### 1. `__INITIAL_STATE__`
+
+AgebypassX 在以下属性上安装访问器：
+
+```js
+window.__INITIAL_STATE__
+```
+
+当 X 赋值其初始应用状态时，该对象会在前端消费之前被修补。
+
+### 延迟注入保护
+
+尽管脚本在 `document-start` 运行，用户脚本的注入时机偶尔仍会有偏差。
+
+因此 AgebypassX 会检查：
+
+```js
+window.__INITIAL_STATE__
+```
+
+在安装钩子之前是否已经存在。
+
+如果发现了已有的状态对象：
+
+1. 保留其当前值。
+2. 修补已有对象。
+3. 使用保留的值安装访问器。
+
+这避免了用 `undefined` 替换已经填充的应用状态。
+
+如果读取已有的 `__INITIAL_STATE__` 属性本身就会抛出异常，AgebypassX **不会替换它**。
+
+相反，钩子 1 保持原样，其余拦截层继续工作。
+
+---
+
+### 2. `Object.assign`
+
+部分应用状态是在初始页面加载之后动态创建或更新的。
+
+AgebypassX 包装：
+
+```js
+Object.assign
+```
+
+并检查包含如下结构的状态型目标对象：
+
+```text
+featureSwitch
+entities
+users
+```
+
+相关对象会在原生赋值完成之后被修补。类实例、数组、自定义原型、空原型对象以及来自其他 realm 的对象均受支持；钩子不会将状态限制为普通对象。
+
+---
+
+### 3. `JSON.parse`
+
+部分应用状态由 JSON 字符串创建。
+
+AgebypassX 包装：
+
+```js
+JSON.parse
+```
+
+在遍历已解析的对象之前，先用单个正则表达式门控检查原始 JSON 文本。
+
+门控会查找：
+
+- 已知的目标功能名称。
+- `birthdate`
+- `featureSwitch`
+- 媒体警告与内容模糊字段。
+
+如果没有任何相关内容存在，对象会直接返回，不进行深度遍历。
+
+---
+
+### 4. `Response.prototype.json`
+
+现代 X 代码经常使用：
+
+```js
+fetch(...)
+```
+
+随后：
+
+```js
+response.json()
+```
+
+浏览器原生的 `Response.json()` 解析可以绕过被覆写的页面级 `JSON.parse`。
+
+因此 AgebypassX 还包装了：
+
+```js
+Response.prototype.json
+```
+
+返回的对象会在完整修补器运行之前，先经过一次轻量的结构扫描。
+
+当前的结构预扫描深度为：
+
+```text
+5
+```
+
+只有在检测到可能相关的状态时才会进行完整修补，包括 `feature` 中出现已知开关名称、且 `enabled` 中出现其值的 GraphQL 条目。`constructor` 和 `toString` 等原型名称不会被当作已知开关。
+
+深度五的限制仅适用于结构预扫描。若某响应唯一的相关标记位于更深处，它仍可能被跳过。一旦门控匹配，完整修补没有深度上限。
+
+---
+
+### 5. TanStack 页面水合引用
+
+直接打开帖子链接时，X 的页面脚本会把 API 结果存入 Seroval 的 `tsr` 引用表，包括首次绘制之后送达的分块。
+
+AgebypassX 监视：
+
+```js
+window.$R.tsr
+```
+
+并在路由器或数据流读到结果之前修补其中的媒体字段。在 2026 年 12 月的 X 版本上，这条路径并未被使用，但为了兼容使用它的版本，脚本保留了此支持。
+
+---
+
+## ⚡ 性能
+
+AgebypassX 的设计目标是避免盲目扫描 X 创建的一切。
+
+2.5.0 版本保留了 2.4.1 引入的迭代式遍历；尚未测量到真实环境下的速度提升。钩子计数器显示的是修补被尝试的次数，而不是它消耗了多少 CPU 时间。
+
+### 原始 JSON 门控
+
+在遍历通过 `JSON.parse` 返回的数据之前，脚本会执行一次正则搜索，查找：
+
+- 目标功能名称。
+- `birthdate`
+- `featureSwitch`
+- 媒体警告与内容模糊字段。
+
+若均不存在，则不进行完整修补。
+
+### Fetch 响应门控
+
+通过 `Response.json()` 返回的对象，会在完整修补器运行之前先进行一次深度受限的结构扫描。
+
+### 事件驱动架构
+
+AgebypassX **不**使用：
+
+- 持续轮询。
+- 滚动监听器。
+- 重复修补的定时器。
+- 逐条处理帖子的循环。
+- Webpack 模块重写。
+
+修补只会在某条被钩住的数据路径被触发时发生。
+
+---
+
+## 🔁 SPA 导航支持
+
+X 是一个单页应用（SPA）。
+
+应用的很大一部分可以在不进行传统页面重载的情况下发生变化。
+
+AgebypassX 为每次修补操作创建一个新的：
+
+```js
+WeakSet
+```
+
+这在一次遍历期间提供了循环保护，同时仍允许在 X 重新填充或修改某个状态对象之后再次对其进行修补。
+
+---
+
+## 🎭 原生函数兼容性
+
+AgebypassX 包装了若干原生 JavaScript 函数。
+
+为减少兼容性问题，替代函数会保留原函数的：
+
+```text
+.name
+.length
+```
+
+例如：
+
+```js
+JSON.parse.name
+```
+
+仍然表现为：
+
+```text
+parse
+```
+
+而：
+
+```js
+Object.assign.name
+```
+
+仍然表现为：
+
+```text
+assign
+```
+
+AgebypassX 刻意没有加入更激进的反检测或 `Function.prototype.toString` 伪装。
+
+目前没有证据表明当前功能需要这些，避免不必要的拦截可以让实现更简单、更易维护。
+
+---
+
+## 🟢 状态指示器
+
+AgebypassX 会在右上角显示一个小的状态指示器。
+
+### 绿色指示点
+
+🟢 **ACTIVE（运行中）**
+
+当前的拦截与遍历系统在运行，且未检测到遍历/钩子错误。
+
+之后一次成功的门控修补可以在瞬时错误之后把指示器恢复为绿色。
+
+### 红色指示点
+
+🔴 **ERROR（错误）**
+
+某个钩子安装或对象遍历操作遇到了错误。
+
+请在浏览器控制台中查看以下列内容开头的消息：
+
+```text
+[Nox]
+```
+
+### 重要
+
+指示点反映的是**钩子/遍历健康状况**。
+
+单个功能写入失败或未生效，会在诊断中单独跟踪，不会自动让指示点变红。
+
+这一区分让脚本能够报告：
+
+```text
+钩子正常运行
+```
+
+同时单独显示：
+
+```text
+某个功能写入失败
+```
+
+---
+
+## 📊 诊断
+
+点击绿色或红色指示点，即可打开诊断面板并把详细计数器输出到浏览器控制台。面板显示钩子健康状况、本次页面加载中是否观察到初始状态与已知开关、已校验的开关修改次数以及错误信息。选择 **Refresh**（刷新）可更新快照。
+
+诊断内容包括：
+
+```text
+当前 ACTIVE / ERROR 状态
+历史钩子/遍历错误总数
+门控命中计数器
+发现的功能开关
+成功修改的功能开关
+功能处理/写入失败
+生日统计
+已移除的媒体警告
+已清除的内容模糊
+潜在的 相关/未知 键
+近期错误
+```
+
+### 媒体计数器
+
+两个计数器跟踪按内容修补：
+
+```text
+media warnings removed
+```
+
+因响应中存在可用的 X 媒体而被移除的年龄验证插屏和逐媒体警告数量。
+
+```text
+content blur cleared
+```
+
+分为 `possiblySensitive`（被清除 `legacy.possibly_sensitive` 的帖子数）和 `displaySetting`（`display_sensitive_media` 偏好被打开的次数）。在当前版本上，这两个数字最为关键：如果媒体仍被模糊遮罩，请检查它们是否在变化。
+
+### 门控计数器
+
+AgebypassX 跟踪相关修补尝试分别来自：
+
+```text
+state
+assign
+parse
+json
+```
+
+它们分别对应：
+
+```text
+__INITIAL_STATE__
+Object.assign
+JSON.parse
+Response.json
+```
+
+这有助于识别当前的 X 前端实际在使用哪些拦截路径。
+
+---
+
+## 🎯 功能诊断
+
+每个已知的目标开关都跟踪三个计数器。
+
+### `found`
+
+该功能被遇到的次数。
+
+### `changed`
+
+其值需要修改、且新值在赋值后被成功校验的次数。
+
+### `writeFailed`
+
+该功能无法被完整处理或写入的次数。
+
+这可能包括：
+
+- 读取属性时抛出异常。
+- 赋值失败。
+- 不可写的属性。
+- 回读不一致。
+- 丢弃所请求值的 setter。
+
+### 如何解读计数器
+
+```text
+found > 0
+changed > 0
+writeFailed = 0
+```
+
+表示：
+
+```text
+运行正常。
+```
+
+---
+
+```text
+found > 0
+changed = 0
+writeFailed = 0
+```
+
+表示：
+
+```text
+该开关已被找到，但本来就已是期望值。
+```
+
+---
+
+```text
+found > 0
+writeFailed > 0
+```
+
+表示：
+
+```text
+该开关存在，但有一次或多次处理/写入尝试未能成功完成。
+```
+
+---
+
+```text
+found = 0
+```
+
+表示：
+
+```text
+本次会话中未遇到该开关。
+```
+
+这是一个**警告信号，而非已被移除的证据**。
+
+可能的解释包括：
+
+- X 重命名了该功能。
+- 该功能因地区而异。
+- 该账户不在相关实验组内。
+- 包含该功能的接口从未被加载。
+- X 移除了该功能。
+- X 把配置移到了别处。
+
+---
+
+## 🎂 生日诊断
+
+生日处理有自己的一组计数器：
+
+```text
+seen
+changed
+failed
+```
+
+### `seen`
+
+遇到的兼容生日对象数量。
+
+### `changed`
+
+成功修改并校验的单个生日字段数量。
+
+### `failed`
+
+抛出异常或未通过回读校验的单个生日字段写入数量。
+
+---
+
+## 🔎 相关开关发现
+
+AgebypassX 还包含一个轻量的诊断扫描器，用于查找可能相关、且包含以下术语的键：
+
+```text
+age
+birth
+minor
+sensitive
+blur
+restrict
+verif
+interstitial
+```
+
+潜在的匹配项每次会话只记录一次。
+
+这些键会显示为：
+
+```text
+related keys seen near known structures (NOT verified flags)
+```
+
+### 局限性
+
+这**不是**一个完整的自动功能重命名检测器。
+
+扫描器只在遍历已经通过 AgebypassX 某个已知门控到达的状态时运行。
+
+如果 X 同时重命名了某个功能及其周边结构，扫描器可能永远不会遇到它。
+
+在排查前端可能的变化时，`found = 0` 计数器仍然是一个重要信号。
+
+---
+
+## 🖱️ 诊断示例
+
+点击状态指示点并打开 DevTools。
+
+你可能会看到类似如下的内容：
+
+```text
+[Nox] diagnostics v2.5.0
+
+status: ACTIVE | total errors: 0
+
+gate hits:
+{
+    state: 1,
+    assign: 4,
+    parse: 2,
+    json: 7
+}
+
+flags found:
+{
+    rweb_age_assurance_flow_enabled: 2,
+    age_verification_gate_enabled: 0,
+    sensitive_tweet_warnings_enabled: 3,
+    sensitive_media_settings_enabled: 3,
+    grok_settings_age_restriction_enabled: 1,
+    rweb_mvr_blurred_media_interstitial_enabled: 0
+}
+
+flags changed:
+{
+    ...
+}
+
+flag process/write failures:
+{
+    ...
+}
+
+birthdate:
+{
+    seen: 2,
+    changed: 3,
+    failed: 0
+}
+
+media warnings removed: 35
+
+content blur cleared:
+{
+    possiblySensitive: 25,
+    displaySetting: 2
+}
+```
+
+实际数值取决于：
+
+- 账户配置。
+- 地区。
+- 实验分组。
+- 访问了哪些 X 页面。
+- 加载了哪些 API 响应。
+
+---
+
+## ⌨️ 指示器快捷键
+
+按下：
+
+```text
+Alt + .
+```
+
+可显示或隐藏指示器。
+
+该偏好使用以下方式在本地存储：
+
+```js
+localStorage
+```
+
+并在页面重载之后保持。
+
+没有任何外部服务器会收到此设置。
+
+---
+
+## 🛡️ 防御性指示器挂载
+
+由于用户脚本运行于：
+
+```text
+document-start
+```
+
+执行开始时页面 DOM 可能尚不存在。
+
+钩子会立即安装。指示器会等待 `document.body`，把指示点挂载到 body 内部，并在 head 可用时把样式表放入其中。
+
+一个 `MutationObserver` 会监视 document、root、head 和 body 的直接子节点。它会在页面更新过程中恢复被移除的指示点或样式表，并重新挂载到被替换的容器上。它不会观察时间线中的每一个后代节点变化，也不需要轮询定时器。
+
+---
+
+## 🛠️ 故障排除
+
+### 没有出现指示器
+
+请尝试：
+
+- 按下 **Alt + .**，以防指示器此前被隐藏。
+- 确认 Tampermonkey 已启用。
+- 确认 AgebypassX 已启用。
+- 确认脚本有权在以下地址运行：
+
+```text
+https://x.com/*
+https://twitter.com/*
+```
+
+- 重新加载页面。
+
+---
+
+### 控制台中没有 `[Nox]` 消息
+
+打开 DevTools：
+
+```text
+F12 → Console
+```
+
+搜索：
+
+```text
+[Nox]
+```
+
+你通常应看到类似如下的消息：
+
+```text
+[Nox] v2.5.0 loaded
+[Nox] ready — click the dot for diagnostics
+```
+
+如果完全没有 AgebypassX 的消息，说明用户脚本可能没有执行。
+
+请检查用户脚本管理器和站点权限。
+
+---
+
+### 红色指示器
+
+红色指示器意味着钩子/遍历系统遇到了错误。
+
+可能的控制台消息包括：
+
+```text
+[Nox] Existing state capture failed
+[Nox] __INITIAL_STATE__ hook failed
+[Nox] State patch failed
+[Nox] Object.assign patch failed
+[Nox] JSON.parse patch failed
+[Nox] Response.json hook failed
+[Nox] walk failed
+```
+
+点击指示点可输出完整的近期错误诊断。
+
+提交 bug 报告时请附上相关消息。
+
+---
+
+### 指示器为绿色但行为没有变化
+
+绿色指示器**并不**保证每个目标开关仍然存在，也不保证 X 仍然依赖客户端执行限制。
+
+在控制台中，`data observed` 用于区分"钩子健康"和"脚本在本次加载中实际看到的数据"。`initialStateObject` 在脚本收到初始状态对象后变为 true。`knownFlags` 在脚本通过任一钩子遇到已知开关后变为 true。这些字段描述的是本次会话中的观察结果，无法识别 X 的构建版本，也无法确定账户的资格。
+
+点击指示点并检查：
+
+```text
+media warnings removed
+content blur cleared
+flags found
+flags changed
+flag process/write failures
+birthdate
+gate hits
+```
+
+X 可能已经：
+
+- 重命名了某个功能开关。
+- 更改了其响应格式。
+- 把配置移到了其他状态路径。
+- 按地区限制了某个功能。
+- 添加或更改了实验分组。
+- 增加了服务端限制。
+- 更改了前端消费功能状态的方式。
+
+诊断计数器的设计目的，就是让这些情况更容易被识别。
+
+---
+
+## 🌐 浏览器兼容性
+
+AgebypassX 主要在基于 Chromium 的浏览器中测试。
+
+例如：
+
+- Google Chrome
+- Chromium
+- Microsoft Edge
+- Brave
+
+兼容 Tampermonkey 和 Violentmonkey 的环境通常都可以工作，但不同浏览器之间的用户脚本管理器行为可能有所差异。
+
+脚本会安全地保护其对以下对象的使用：
+
+```js
+GM_info
+```
+
+并在其不可用时回退到硬编码的脚本版本号。
+
+---
+
+## 🧪 模拟浏览器测试
+
+开发需要 `package.json` 支持的大版本范围内、Node.js 20.19+、22.13+ 或 24+。
+
+```sh
+npm ci --ignore-scripts
+npm run check
+npm test
+```
+
+测试集在隔离的 jsdom 窗口中执行完整的用户脚本，并测试其公开钩子、DOM 以及点击即输出的诊断信息。由于 jsdom 不实现 fetch，每个窗口使用一个继承自 Node 原生 `Response` 的子类来提供真实的 JSON 解析和请求体消费行为。
+
+覆盖范围包括 20,000 层状态、循环引用、共享引用、带类型的开关和生日写入、自定义原型目标、会抛出异常/被冻结的对象、解析错误、响应中的功能数组、状态恢复、document-start、指示器/样式恢复、容器替换以及可见性快捷键。时间线模拟验证了 1,000 次嵌套 DOM 插入不会触发指示器观察器。按内容修补的覆盖范围包括时间线、直接帖子与 TanStack 水合载荷、`/photo/N` 永久链接形态、`display_sensitive_media` 与 `possibly_sensitive` 的所有类型形式、媒体被扣留时的保护、用户对象排除规则，以及诊断面板。
+
+这些测试无法证明与真实 X 的兼容性、视觉渲染、用户脚本管理器的注入行为，也无法证明在真实时间线上的任何性能提升。用户脚本本身没有任何 npm/运行时依赖；jsdom 仅用于开发测试。
+
+---
+
+## 🧪 调试
+
+打开 DevTools 并过滤：
+
+```text
+[Nox]
+```
+
+### 脚本启动
+
+```text
+[Nox] v2.5.0 loaded
+```
+
+用户脚本已开始执行。
+
+```text
+[Nox] ready — click the dot for diagnostics
+```
+
+钩子安装代码已执行完毕。
+
+### 错误
+
+错误使用类似如下的消息：
+
+```text
+[Nox] JSON.parse patch failed
+```
+
+诊断最多保留最近的：
+
+```text
+20
+```
+
+条错误。
+
+控制台警告输出有速率限制，以避免刷屏。
+
+---
+
+## 🐛 报告问题
+
+欢迎提交 bug 报告。
+
+请开一个 issue：
+
+https://github.com/Saganaki22/AgebypassX/issues
+
+请附上：
+
+- 浏览器名称。
+- 浏览器版本。
+- 用户脚本管理器。
+- 用户脚本管理器版本。
+- AgebypassX 版本。
+- 当前指示点状态。
+- `gate hits` 诊断信息。
+- `flags found` 诊断信息。
+- `flags changed` 诊断信息。
+- `flag process/write failures`。
+- 如相关，附上生日诊断信息。
+- 如存在，附上相关键诊断信息。
+- 相关的 `[Nox]` 错误。
+- 对发生情况的描述。
+- 复现该问题所需的步骤。
+
+在公开发布之前，请从截图或控制台输出中移除个人信息。
+
+---
+
+## 🧑‍💻 源代码
+
+AgebypassX 是开源的。
+
+代码仓库：
+
+https://github.com/Saganaki22/AgebypassX
+
+完整的用户脚本可以在安装前查阅。
+
+---
+
+## 📜 许可证
+
+AgebypassX 采用 **MIT 许可证** 授权。
+
+你可以在许可证条款的约束下自由地查阅、修改、分叉和再分发本项目。
+
+https://opensource.org/licenses/MIT
+
+---
+
+## ⭐ 支持与贡献
+
+欢迎反馈、bug 报告、pull request 和改进。
+
+GitHub：
+
+https://github.com/Saganaki22/AgebypassX
+
+如果你更愿意在经济上支持这个项目，请参阅本 README 顶部的 **💜 支持后续开发** —— 每一笔捐款都有助于让脚本在 X 不断变化的同时持续可用。
+
+如果 X 更改了其前端架构或功能配置，包含诊断计数器的报告可以帮助我们识别发生了什么变化。
+
+---
+
+# 🔄 版本历史
+
+<details>
+<summary>展开版本历史（v2.5.0–v1.0）</summary>
+
+## v2.5.0 —— 当前版本
+
+- 当响应中已包含可用的 X 媒体时，从帖子和媒体条目中移除年龄验证插屏（`blurred_image_interstitial`）；覆盖时间线 JSON、直接帖子响应、原生 X API `Response.json` 载荷以及 TanStack 水合引用。
+- 通过打开 `display_sensitive_media` 偏好并清除帖子的 `legacy.possibly_sensitive`，来清除一键敏感内容模糊遮罩，使媒体在内嵌视图、图片查看器以及应用内导航中无需点击 View 即可打开。
+- 在状态指示点之后新增页面内诊断面板，并增加 `data observed` 控制台字段以及 `media warnings removed` / `content blur cleared` 计数器。
+- 记录以下事实：六个旧版功能开关中有五个在 X 当前版本上已不再被观察到；并记录 2026 年 12 月 1 日的真机验证。
+- 模拟浏览器测试集从 29 个增加到 50 个。
+
+## v2.4.1
+
+- 用迭代式遍历替换递归修补遍历，同时保留对深层状态和循环引用的覆盖。
+- 保留对 `Object.assign` 已处理的全部状态对象类型的支持。
+- 在 fetch 响应门控中识别 GraphQL 功能数组条目，并对已知开关名称使用自有属性检查。
+- 避免重复扫描共享/循环的响应分支，同时保留较短路径的覆盖。
+- 仅在 body 存在之后挂载指示器；在指示点或样式表被移除、或容器被替换之后将其恢复。
+- 新增模拟浏览器回归测试，并将原生函数兼容性限制在名称和参数个数上。
+
+## v2.4.0
+
+### 🔢 类型保持的功能写入
+
+功能修改现在会保持 X 原有的表示形式。
+
+支持的形态包括：
+
+```text
+boolean → boolean
+string  → "true" / "false"
+number  → 1 / 0
+```
+
+这改善了对使用严格类型比较的功能开关结构的兼容性。
+
+### ✅ 校验写入
+
+目标功能的赋值现在会在修改之后回读。
+
+脚本会单独跟踪：
+
+```text
+found
+changed
+writeFailed
+```
+
+以便诊断能够区分：
+
+- 某个功能不存在。
+- 某个功能已处于期望值。
+- 修改成功。
+- 修改抛出异常或未生效。
+
+### 📊 高级诊断
+
+点击指示器现在会把详细诊断输出到浏览器控制台。
+
+诊断包括：
+
+```text
+当前健康状况
+历史错误
+每个钩子的门控计数
+每个开关的发现次数
+每个开关的修改次数
+每个开关的处理/写入失败
+生日统计
+潜在相关键
+近期错误
+```
+
+已知功能的计数器会预填 `0`，使未被遇到的功能立即可见。
+
+### 🎂 校验生日修补
+
+生日处理现在使用：
+
+- 类型保持的标量转换。
+- 校验赋值。
+- 回读验证。
+
+脚本会跟踪：
+
+```text
+birthdate.seen
+birthdate.changed
+birthdate.failed
+```
+
+### 🧠 改进的状态模型
+
+指示器现在把：
+
+```text
+钩子/遍历健康状况
+```
+
+与：
+
+```text
+单个功能的写入结果
+```
+
+区分开来。
+
+瞬时的钩子/遍历错误可以在一次真正成功的门控修补之后恢复为绿色。
+
+不相关的 `JSON.parse`、`Object.assign` 或响应活动不会错误地清除错误状态。
+
+### 🔁 修补失败传播
+
+递归遍历现在会把内部遍历失败传播回发起它的钩子。
+
+只有当某次门控修补在无遍历错误的情况下完成时，钩子才会报告成功恢复。
+
+### 🔎 相关键诊断
+
+新增对可能相关键的启发式发现，这些键包含诸如以下术语：
+
+```text
+age
+birth
+minor
+sensitive
+blur
+restrict
+verif
+interstitial
+```
+
+这有助于排查 X 前端的变化，同时清晰地把候选项与已验证的功能开关区分开。
+
+### 🛡️ 延迟 `__INITIAL_STATE__` 保护
+
+如果 AgebypassX 在 X 已经填充以下对象之后才启动：
+
+```js
+window.__INITIAL_STATE__
+```
+
+则会在安装访问器之前先捕获并修补已有的值。
+
+如果捕获已有属性失败，AgebypassX 会保持其原样，而不是冒状态损坏的风险。
+
+钩子 2–4 仍作为后备拦截路径正常工作。
+
+### 🧹 元数据清理
+
+当前的实现被准确地描述为应用状态与已解析响应的拦截。
+
+v2.4.0 不使用也不需要 Webpack 拦截。
+
+---
+
+## v2.3.0
+
+### ⌨️ 指示器快捷键
+
+新增：
+
+```text
+Alt + .
+```
+
+用于显示或隐藏状态指示器。
+
+该偏好在重载之后保持。
+
+### ⚡ 性能门控
+
+为原始 JSON 载荷新增了一次性的正则表达式门控。
+
+只有在检测到可能相关的功能名称时，才会执行深度递归遍历。
+
+### 🔍 更智能的 Fetch 检查
+
+`Response.json()` 的结果会在完整对象修补器运行之前，先进行一次轻量的深度受限结构扫描。
+
+这大幅减少了对无关响应的不必要遍历。
+
+---
+
+## v2.2.0
+
+### 🆕 `Response.json` 钩子
+
+新增对以下对象的拦截：
+
+```js
+Response.prototype.json
+```
+
+因为浏览器原生的 fetch 响应解析可以绕过被覆写的 `JSON.parse`。
+
+### 🔁 重复修补支持
+
+循环检测的范围变为单次修补操作。
+
+因此，如果 X 在 SPA 导航之后重新填充了状态对象，它们可以再次被修补。
+
+### 🛡️ 防御性指示器
+
+改进了 `document-start` 下的指示器挂载。
+
+如果页面移除了指示器，它会自动恢复。
+
+### 🎭 原生函数兼容性
+
+被包装的原生函数保留其原始的：
+
+```text
+.name
+.length
+```
+
+值。
+
+### 🧩 GraphQL 功能数组
+
+新增对以下形态的支持：
+
+```js
+{
+    feature: "feature_name",
+    enabled: true
+}
+```
+
+---
+
+## v2.1.0
+
+### 🎯 多钩子架构
+
+引入通过以下方式的拦截：
+
+```text
+__INITIAL_STATE__
+Object.assign
+JSON.parse
+```
+
+### 🚦 状态指示器
+
+新增绿色/红色状态指示器。
+
+### 🛡️ 加固的修补
+
+改进了对以下情况的防护：
+
+- 循环对象图。
+- 会抛出异常的 getter。
+- 不可写的属性。
+- 意外的应用对象。
+- DOM 对象。
+- 浏览器全局对象。
+
+---
+
+## v1.3.0 —— Webpack 版
+
+### 🆕 Webpack 架构
+
+引入 webpack chunk 拦截，以适配当时的 X 前端架构。
+
+### 🎯 增强的检测
+
+新增对敏感媒体相关前端模块和查询的定向处理。
+
+### 📊 高级状态
+
+新增改进的调试和状态信息。
+
+### 🔧 多重后备
+
+为网络和 GraphQL 相关路径新增额外的拦截策略。
+
+### 🎨 界面改进
+
+扩展了状态指示器和调试界面。
+
+### 🐛 改进的调试
+
+新增额外的控制台信息和调试工具。
+
+> v1.3.0 引入的架构不应与现代版 AgebypassX 混淆。v2.x 现在使用应用状态与响应拦截，而不是 webpack chunk 拦截。
+
+---
+
+## v1.2 —— 增强版
+
+- 新增配置和状态管理改进。
+- 新增多种修补策略。
+- 改进了用户界面行为。
+- 改进了 SPA 导航处理。
+
+---
+
+## v1.1 —— 可靠性更新
+
+- 新增后备修补方法。
+- 改进了错误处理。
+- 扩展了修补目标。
+
+---
+
+## v1.0 —— 初版
+
+- 初始版本。
+- 基础的客户端年龄状态修补。
+- 基础状态指示器。
+
+</details>
+
+---
+
+## ⚠️ 免责声明
+
+AgebypassX 是一个独立的开源项目，与 X Corp.、Twitter、Tampermonkey 或 Violentmonkey 无关联、未获其认可、亦无任何关联关系。
+
+本项目仅修改客户端应用状态。
+
+X 可能随时更改其前端、功能开关、实验分组、响应结构，或引入额外的服务端限制，这可能导致部分或全部功能停止工作。
+
+请自行酌情使用本软件，并遵守适用于你的法律、平台规则和年龄要求。

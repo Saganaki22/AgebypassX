@@ -1,6 +1,6 @@
 {
   "name": "agebypassx",
-  "version": "2.4.1",
+  "version": "2.5.0",
   "private": true,
   "description": "Simulated browser regression tests for the AgebypassX userscript",
   "scripts": {

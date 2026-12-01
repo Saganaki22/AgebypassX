@@ -1,23 +1,72 @@
-# 🛡️ AgebypassX v2.4.1
+# 🛡️ AgebypassX v2.5.0
 
-A lightweight Tampermonkey userscript designed to modify X/Twitter's client-side age and sensitive-media feature state directly in the browser.
+**English** | [简体中文](README-ZH.md)
 
-## What's improved in 2.4.1
+*Last updated: December 1, 2026*
 
-This release focuses on reliability. It replaces recursive traversal with an iterative walk, keeps support for class-based and custom-prototype state, recognizes GraphQL feature entries in fetch responses, and restores the indicator and stylesheet after page changes.
+A lightweight Tampermonkey userscript designed to modify X/Twitter's client-side age and sensitive-media state directly in the browser.
 
-The same 29 simulated-browser tests passed **29/29 on 2.4.1**, compared with **20/29 on 2.4.0**. The suite includes a 20,000-level object graph and DOM replacement scenarios. These results demonstrate fixes for the tested cases; they do not establish faster scrolling or lower CPU usage on X. No before/after performance benchmark has been performed.
+## What's new in 2.5.0
 
-A user-reported live check also confirmed working behavior with ACTIVE status, successful flag writes and no reported script errors. This is a functional smoke check, not a controlled comparison across browsers, accounts or regions. See [the test report](TEST-RESULTS.md) for the environment, coverage and remaining limits.
+This release moves from feature-flag patching to **per-content media patching**, verified live on X's current build. It also adds an on-page diagnostics panel.
+
+### 🖼️ Media opens without a View click
+
+X now labels individual posts rather than relying on the feature switches earlier versions targeted. AgebypassX 2.5.0 patches that per-post data before the frontend renders it:
+
+- Removes the **age-verification interstitial** (`blurred_image_interstitial` — the "Age-restricted adult content" gate with a **Show** button) from posts and media entries whenever the response already contains usable X media.
+- Clears the **sensitive-content blur** (the "The following media includes potentially sensitive content" warning with a **View** button) by setting the account preference `display_sensitive_media` to true and a post's `legacy.possibly_sensitive` to false.
+
+Both apply inline in the timeline, in the photo viewer (`/photo/N` permalinks), and to content loaded through in-app navigation — no refresh needed. Warnings are preserved when X withholds the media itself, and the separate profile warning on user accounts is deliberately left alone.
+
+### 📊 Diagnostics panel
+
+Click the status dot to open an on-page panel showing hook health, whether initial state and known flags were observed, verified flag changes, and errors. **Refresh** updates the snapshot; **Escape** or **Close** dismisses it. The full counters still print to the console, now including `media warnings removed` and `content blur cleared`.
+
+### 🧪 Verified live on December 1, 2026
+
+On the current X build, with wire-level confirmation of what the server sends:
+
+| Scenario | Result |
+| --- | --- |
+| `/photo/N` permalink, cold load | Image visible; no **Show**, no **View** |
+| Inline in the post | Media rendered directly; no blur |
+| In-app navigation to a profile timeline | 4 of 4 streamed posts unblurred; no refresh |
+
+The server sends the full media URL marked `Available` alongside an `AgeVerificationPrompt` interstitial — the content is labeled, not withheld — which is exactly the case this release handles. The simulated-browser suite grew from 29 to **50 tests**, all passing. See [the test report](TEST-RESULTS.md) for the earlier release's environment and limits.
+
+## ⚠️ A note on maintenance
+
+This project is getting harder to maintain. X does not disclose how it decides to restrict content, and that decision is no longer a single feature switch. Based on what we observe, we suspect a combination of factors influences it:
+
+- **Geopolitics** — which country the request comes from.
+- **Account age estimation** — how old X believes the account or its owner is.
+- **IP address** — network origin and reputation.
+- **Cookies** — session and tracking state.
+
+Because none of this is documented, every X build can change the picture, and fixes have to be re-verified against live traffic each time. The diagnostics panel and counters exist so that when something breaks, reports can pinpoint which path stopped working.
+
+## 💜 Support future development
+
+If AgebypassX is useful to you, please consider supporting the work that keeps it working. Donations through any of these let me keep maintaining this project:
+
+- **Ko-fi:** https://ko-fi.com/drbaph
+- **Stripe:** https://donate.stripe.com/14A14naG42SQbJo0gO6kg0h
+- **Crypto:** addresses are listed on the GitHub account page — https://github.com/Saganaki22
+
+Really appreciate you all. We are doing this to fight censorship.
 
 ---
 
-AgebypassX v2.4.1 uses a **multi-layer state interception system** covering:
+AgebypassX v2.5.0 uses a **multi-layer state interception system** covering:
 
 - `window.__INITIAL_STATE__`
 - `Object.assign`
 - `JSON.parse`
 - `Response.prototype.json`
+- TanStack page-hydration references (`window.$R.tsr`)
+
+On every one of those paths it applies two kinds of patches: the legacy **feature-flag** writes described below, and the **per-content media** writes that do most of the work on the current build.
 
 The script runs entirely inside your browser. It does not send data to external servers, include analytics or tracking, or directly modify your X/Twitter account.
 
@@ -73,7 +122,7 @@ AgebypassX hooks those paths and patches selected client-side values before the 
 
 ### Targeted Feature Flags
 
-The current version watches for:
+The legacy mechanism watches for:
 
 ```js
 rweb_age_assurance_flow_enabled
@@ -128,6 +177,31 @@ GraphQL-style feature entries:
 
 The patcher searches relevant state objects with an iterative depth-first walk and a per-patch `WeakSet`. Deep state does not consume the JavaScript call stack, and circular references are visited only once per patch. There is no arbitrary nesting-depth cutoff on a full patch.
 
+> **On the current X build (December 2026), five of these six flags are no longer observed at all** — only `sensitive_media_settings_enabled` still appears. They remain in the script for older builds and experiments, but the per-content patching below is what actually unlocks media today.
+
+### Per-Content Media Patching
+
+X's current build labels individual posts instead of relying on those switches. AgebypassX 2.5.0 patches that data directly.
+
+The age-verification gate — the **Show** button:
+
+```js
+media_visibility_results: {
+    blurred_image_interstitial: { interstitial_action: "AgeVerificationPrompt" }
+}
+```
+
+This is removed from the post wrapper and from media entries whenever every media entry in the post has a usable X CDN URL.
+
+The one-click sensitive-content blur — the **View** button. Two display flags are flipped, type-preserving like the feature flags:
+
+```text
+display_sensitive_media : "false"  →  "true"     (account preference)
+legacy.possibly_sensitive : true   →  false      (per post)
+```
+
+Both are display flags only: the server already sends the media URL marked `Available`. Two deliberate limits apply. A post whose media X actually withheld keeps its warning, so nothing renders broken. And `possibly_sensitive` is changed only on a post's `legacy` object — the same key on a **user** object drives the separate "Caution: this profile may include sensitive content" warning, which is left exactly as X sent it.
+
 ---
 
 ## 🔢 Type-Preserving Feature Writes
@@ -152,7 +226,7 @@ or occasionally:
 1
 ```
 
-AgebypassX v2.4.1 preserves the original representation when applying the desired boolean state.
+AgebypassX v2.5.0 preserves the original representation when applying the desired boolean state.
 
 Examples:
 
@@ -348,11 +422,25 @@ The depth-five limit applies only to the structural pre-scan. A response whose o
 
 ---
 
+### 5. TanStack Page-Hydration References
+
+When a post link is opened directly, X's page scripts store API results in Seroval's `tsr` reference table, including chunks delivered after the first paint.
+
+AgebypassX watches:
+
+```js
+window.$R.tsr
+```
+
+and patches media fields in those results before the router or the stream reads them. On the December 2026 X build this path is not exercised, but the support is kept for builds that use it.
+
+---
+
 ## ⚡ Performance
 
 AgebypassX is designed to avoid blindly scanning everything X creates.
 
-Version 2.4.1 improves traversal robustness, but no real-world speed improvement has been measured. Hook counters show how often patching is attempted, not how much CPU time it takes.
+Version 2.5.0 retains the iterative traversal introduced in 2.4.1; no real-world speed improvement has been measured. Hook counters show how often patching is attempted, not how much CPU time it takes.
 
 ### Raw JSON Gate
 
@@ -487,7 +575,7 @@ Specific feature write failed
 
 ## 📊 Diagnostics
 
-Click the green/red indicator dot to print AgebypassX diagnostics to the browser console.
+Click the green or red dot to open the diagnostics panel and print the detailed counters to the browser console. The panel shows hook health, whether initial state and known flags were observed, verified flag changes, and errors for the current page load. Select **Refresh** to update the snapshot.
 
 The diagnostics include:
 
@@ -499,9 +587,27 @@ Feature flags found
 Feature flags successfully changed
 Feature processing/write failures
 Birthdate statistics
+Media warnings removed
+Content blur cleared
 Potential related/unknown keys
 Recent errors
 ```
+
+### Media Counters
+
+Two counters track the per-content patching:
+
+```text
+media warnings removed
+```
+
+How many age-verification interstitials and per-media warnings were removed because usable X media was present in the response.
+
+```text
+content blur cleared
+```
+
+Split into `possiblySensitive` (posts whose `legacy.possibly_sensitive` was cleared) and `displaySetting` (times the `display_sensitive_media` preference was turned on). On the current build these are the numbers that matter most: if media is still blurred, check whether they are moving.
 
 ### Gate Counters
 
@@ -683,7 +789,7 @@ Click the status dot and open DevTools Console.
 You may see something similar to:
 
 ```text
-[Nox] diagnostics v2.4.1
+[Nox] diagnostics v2.5.0
 
 status: ACTIVE | total errors: 0
 
@@ -720,6 +826,14 @@ birthdate:
     seen: 2,
     changed: 3,
     failed: 0
+}
+
+media warnings removed: 35
+
+content blur cleared:
+{
+    possiblySensitive: 25,
+    displaySetting: 2
 }
 ```
 
@@ -808,7 +922,7 @@ Search for:
 You should normally see messages similar to:
 
 ```text
-[Nox] v2.4.1 loaded
+[Nox] v2.5.0 loaded
 [Nox] ready — click the dot for diagnostics
 ```
 
@@ -843,6 +957,8 @@ Include relevant messages when opening a bug report.
 ### Green Indicator but Behaviour Has Not Changed
 
 A green indicator does **not** guarantee that every target flag still exists or that X still relies on client-side enforcement.
+
+In the console, `data observed` distinguishes a healthy hook from data the script saw on this load. `initialStateObject` becomes true after the script receives an initial-state object. `knownFlags` becomes true after it encounters a known flag through any hook. These fields describe observations in this session. They cannot identify X's build or establish account eligibility.
 
 Click the indicator and inspect:
 
@@ -903,7 +1019,7 @@ npm test
 
 The suite executes the complete userscript in isolated jsdom windows and tests its public hooks, DOM and click-to-print diagnostics. A per-window subclass of Node's native `Response` supplies real JSON parsing and body-consumption behavior because jsdom does not implement fetch.
 
-Coverage includes 20,000-level state, cycles, shared references, typed flag and birthdate writes, custom-prototype targets, throwing/frozen objects, parsing errors, response feature arrays, status recovery, document-start, indicator/style restoration, container replacement and the visibility hotkey. A timeline simulation verifies that 1,000 nested DOM insertions do not trigger the indicator observer.
+Coverage includes 20,000-level state, cycles, shared references, typed flag and birthdate writes, custom-prototype targets, throwing/frozen objects, parsing errors, response feature arrays, status recovery, document-start, indicator/style restoration, container replacement and the visibility hotkey. A timeline simulation verifies that 1,000 nested DOM insertions do not trigger the indicator observer. Per-content patching is covered for timeline, direct-post and TanStack hydration payloads, the `/photo/N` permalink shape, every type form of `display_sensitive_media` and `possibly_sensitive`, withheld-media guards, the user-object exclusion, and the diagnostics panel.
 
 These tests do not establish live X compatibility, visual rendering, userscript-manager injection behavior or any performance improvement on a real timeline. The userscript itself has no npm/runtime dependency; jsdom is used only for development tests.
 
@@ -920,7 +1036,7 @@ Open DevTools and filter for:
 ### Script Startup
 
 ```text
-[Nox] v2.4.1 loaded
+[Nox] v2.5.0 loaded
 ```
 
 The userscript has started executing.
@@ -1007,6 +1123,8 @@ https://opensource.org/licenses/MIT
 
 Feedback, bug reports, pull requests, and improvements are welcome.
 
+If you would rather support the project financially, see **💜 Support future development** at the top of this README — every donation helps keep the script working as X changes.
+
 GitHub:
 
 https://github.com/Saganaki22/AgebypassX
@@ -1018,9 +1136,17 @@ If X changes its frontend architecture or feature configuration, reports contain
 # 🔄 Version History
 
 <details>
-<summary>Expand version history (v2.4.1–v1.0)</summary>
+<summary>Expand version history (v2.5.0–v1.0)</summary>
 
-## v2.4.1 — Current
+## v2.5.0 — Current
+
+- Remove the age-verification interstitial (`blurred_image_interstitial`) from posts and media entries when the response already contains usable X media; covers timeline JSON, direct-post responses, native X API `Response.json` payloads and TanStack hydration references.
+- Clear the one-click sensitive-content blur by turning on the `display_sensitive_media` preference and clearing a post's `legacy.possibly_sensitive`, so media opens inline, in the photo viewer and on in-app navigation without a View click.
+- Add an on-page diagnostics panel behind the status dot, with a `data observed` console field and `media warnings removed` / `content blur cleared` counters.
+- Document that five of six legacy feature flags are no longer observed on the current X build, and record a live verification from December 1, 2026.
+- Grow the simulated-browser suite from 29 to 50 tests.
+
+## v2.4.1
 
 - Replace recursive patch traversal with an iterative walk, retaining deep-state and cycle coverage.
 - Preserve all existing state-object types handled by `Object.assign`.
