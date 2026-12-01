@@ -6,6 +6,16 @@
 
 A lightweight Tampermonkey userscript designed to modify X/Twitter's client-side age and sensitive-media state directly in the browser.
 
+## 💜 Support future development
+
+If AgebypassX is useful to you, please consider supporting the work that keeps it working. Donations through any of these let me keep maintaining this project:
+
+- **Ko-fi:** https://ko-fi.com/drbaph
+- **Stripe:** https://donate.stripe.com/14A14naG42SQbJo0gO6kg0h
+- **Crypto:** addresses are listed on the GitHub account page — https://github.com/Saganaki22
+
+Really appreciate you all. We are doing this to fight censorship.
+
 ## What's new in 2.5.0
 
 This release moves from feature-flag patching to **per-content media patching**, verified live on X's current build. It also adds an on-page diagnostics panel.
@@ -45,16 +55,6 @@ This project is getting harder to maintain. X does not disclose how it decides t
 - **Cookies** — session and tracking state.
 
 Because none of this is documented, every X build can change the picture, and fixes have to be re-verified against live traffic each time. The diagnostics panel and counters exist so that when something breaks, reports can pinpoint which path stopped working.
-
-## 💜 Support future development
-
-If AgebypassX is useful to you, please consider supporting the work that keeps it working. Donations through any of these let me keep maintaining this project:
-
-- **Ko-fi:** https://ko-fi.com/drbaph
-- **Stripe:** https://donate.stripe.com/14A14naG42SQbJo0gO6kg0h
-- **Crypto:** addresses are listed on the GitHub account page — https://github.com/Saganaki22
-
-Really appreciate you all. We are doing this to fight censorship.
 
 ---
 
