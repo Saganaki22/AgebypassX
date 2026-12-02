@@ -1,6 +1,6 @@
 # AgebypassX validation
 
-## 2.5.1 experimental (unreleased)
+## 2.5.1 experimental branch
 
 Run date: 2026-12-02. Environment: Windows, Node.js 24.14.0, jsdom 29.1.1, Chrome
 with Tampermonkey. Base: the 2.5.0 release plus the experimental quoted-post
@@ -64,18 +64,30 @@ slider has no dead zone between the button and the slider.
 loads; every label and value on one line; unavailable posts shown apart from
 failures.
 
-### Not verified live
+### Verified hands-on
 
-- The GIF overlay (no GIF was among the posts that loaded) — covered by its
-  test only.
+Everything above was measured by automated probes. The parts of the build that
+need a real pointer and a real screen were exercised hands-on by the maintainer
+in the same Chrome session, and their reports drove the fixes that shaped it:
+
+- Hover behaviour throughout: the header's name underline and plain @handle,
+  the original-poster chip rising above the control bar, its pill appearing only
+  under the pointer, the chip visible on the poster before play, the verified
+  badge showing unhovered and hiding on hover.
+- The volume slider: no dead zone between the mute button and the slider, and
+  the control bar holding while the pointer rests on it.
+- The settings menu: opening below the gear, staying open while in use, closing
+  on an outside click or the gear, its playback-speed and quality sub-menus,
+  and its surface colour matched to X.
 - Seeking by dragging, quality switching, playback speed, download,
-  picture-in-picture and fullscreen — their logic is tested; the real video
-  behaviour needs a person at the screen.
-- Anything that depends on a real pointer (hover states, the pill, the
-  underline) and anything visual. Computed styles were confirmed; appearance
-  was not.
-- The resolver was exercised on one profile on one account. Other accounts,
-  regions and builds may see different withheld shapes.
+  picture-in-picture and fullscreen.
+- The GIF overlay: play/pause, the GIF tag, the original poster with badge, and
+  the relative tones of its three segments.
+- The diagnostics panel under real counters, including its layout at three-digit
+  counts and the copyable last-error block.
+
+Appearance was judged by eye against X's own cards; that is the one kind of
+check a probe cannot make and the reason this build reads like X.
 
 ### Limits specific to this build
 
@@ -86,6 +98,7 @@ failures.
 - It depends on the requests X's page happens to make. A cold timeline load
   never calls `TweetResultByRestId`; the shape is reused from an earlier load
   and re-learned on the first `4xx` after X rotates it.
+- Live checks ran on one account and region.
 
 ## 2.5.0 (released 2026-12-01)
 

@@ -1,8 +1,8 @@
-# 🛡️ AgebypassX v2.5.0
+# 🛡️ AgebypassX v2.5.1 (experimental)
 
 **English** | [简体中文](README-ZH.md)
 
-*Last updated: December 1, 2026*
+*Last updated: December 2, 2026*
 
 A lightweight Tampermonkey userscript designed to modify X/Twitter's client-side age and sensitive-media state directly in the browser.
 
@@ -16,47 +16,7 @@ If AgebypassX is useful to you, please consider supporting the work that keeps i
 
 Really appreciate you all. We are doing this to fight censorship.
 
-## What's new in 2.5.0
-
-This release moves from feature-flag patching to **per-content media patching**, verified live on X's current build. It also adds an on-page diagnostics panel.
-
-### Media opens without a View click
-
-X now labels individual posts rather than relying on the feature switches earlier versions targeted. AgebypassX 2.5.0 patches that per-post data before the frontend renders it:
-
-- Removes the **age-verification interstitial** (`blurred_image_interstitial`, the "Age-restricted adult content" gate with a **Show** button) from posts and media entries whenever the response already contains usable X media.
-- Clears the **sensitive-content blur** (the "The following media includes potentially sensitive content" warning with a **View** button) by setting the account preference `display_sensitive_media` to true and a post's `legacy.possibly_sensitive` to false.
-
-Both apply inline in the timeline, in the photo viewer (`/photo/N` permalinks), and to content loaded through in-app navigation, with no refresh needed. Warnings are preserved when X withholds the media itself, and the separate profile warning on user accounts is deliberately left alone.
-
-### Diagnostics panel
-
-Click the status dot to open an on-page panel showing hook health, whether initial state and known flags were observed, verified flag changes, and errors. **Refresh** updates the snapshot; **Escape** or **Close** dismisses it. The full counters still print to the console, now including `media warnings removed` and `content blur cleared`.
-
-### Verified live on December 1, 2026
-
-On the current X build, with wire-level confirmation of what the server sends:
-
-| Scenario | Result |
-| --- | --- |
-| `/photo/N` permalink, cold load | Image visible; no **Show**, no **View** |
-| Inline in the post | Media rendered directly; no blur |
-| In-app navigation to a profile timeline | 4 of 4 streamed posts unblurred; no refresh |
-
-The server sends the full media URL marked `Available` alongside an `AgeVerificationPrompt` interstitial (the content is labeled, not withheld), which is exactly the case this release handles. The simulated-browser suite grew from 29 to **50 tests**, all passing. See [the test report](TEST-RESULTS.md) for the earlier release's environment and limits.
-
-## A note on maintenance
-
-This project is getting harder to maintain. X does not disclose how it decides to restrict content, and that decision is no longer a single feature switch. Based on what we observe, we suspect a combination of factors influences it:
-
-- **Geopolitics**: which country the request comes from.
-- **Account age estimation**: how old X believes the account or its owner is.
-- **IP address**: network origin and reputation.
-- **Cookies**: session and tracking state.
-
-Because none of this is documented, every X build can change the picture, and fixes have to be re-verified against live traffic each time. The diagnostics panel and counters exist so that when something breaks, reports can pinpoint which path stopped working.
-
-## v2.5.1 experimental: quoted posts that X withholds
+## What's new in 2.5.1 (experimental): quoted posts that X withholds
 
 > This is the **experimental branch**. It is not in the 2.5.0 release and is not on `main`. It adds one capability that is a different kind of work from everything else in this script, so it is documented on its own.
 
@@ -97,10 +57,50 @@ The cards are built to match X's own, because the point is that you should not b
 - It is a **DOM overlay**. Nothing is injected into X's own store; X is never made aware of these cards, and a rebuild of the timeline re-renders them from cache.
 - It depends on **what X's page happens to request**. On a cold timeline load X does not call `TweetResultByRestId`, so the resolver uses the shape it learned on an earlier load; if X rotates the query id, a stale shape is discarded on the first `4xx` and re-learned from the next real call.
 - It does not bypass anything a permalink cannot show. If X will not serve the post to your account, the card stays *"This post is unavailable."*, correctly.
+## What's new in 2.5.0
+
+This release moves from feature-flag patching to **per-content media patching**, verified live on X's current build. It also adds an on-page diagnostics panel.
+
+### Media opens without a View click
+
+X now labels individual posts rather than relying on the feature switches earlier versions targeted. AgebypassX 2.5.0 patches that per-post data before the frontend renders it:
+
+- Removes the **age-verification interstitial** (`blurred_image_interstitial`, the "Age-restricted adult content" gate with a **Show** button) from posts and media entries whenever the response already contains usable X media.
+- Clears the **sensitive-content blur** (the "The following media includes potentially sensitive content" warning with a **View** button) by setting the account preference `display_sensitive_media` to true and a post's `legacy.possibly_sensitive` to false.
+
+Both apply inline in the timeline, in the photo viewer (`/photo/N` permalinks), and to content loaded through in-app navigation, with no refresh needed. Warnings are preserved when X withholds the media itself, and the separate profile warning on user accounts is deliberately left alone.
+
+### Diagnostics panel
+
+Click the status dot to open an on-page diagnostics panel; **Escape** or the corner ✕ dismisses it. The full counters also print to the console, now including `media warnings removed` and `content blur cleared`. (On this branch the panel has since been rewritten to update itself live; see **Diagnostics** below.)
+
+### Verified live on December 1, 2026
+
+On the current X build, with wire-level confirmation of what the server sends:
+
+| Scenario | Result |
+| --- | --- |
+| `/photo/N` permalink, cold load | Image visible; no **Show**, no **View** |
+| Inline in the post | Media rendered directly; no blur |
+| In-app navigation to a profile timeline | 4 of 4 streamed posts unblurred; no refresh |
+
+The server sends the full media URL marked `Available` alongside an `AgeVerificationPrompt` interstitial (the content is labeled, not withheld), which is exactly the case this release handles. The simulated-browser suite grew from 29 to **50 tests**, all passing. See [the test report](TEST-RESULTS.md) for the earlier release's environment and limits.
+
+## A note on maintenance
+
+This project is getting harder to maintain. X does not disclose how it decides to restrict content, and that decision is no longer a single feature switch. Based on what we observe, we suspect a combination of factors influences it:
+
+- **Geopolitics**: which country the request comes from.
+- **Account age estimation**: how old X believes the account or its owner is.
+- **IP address**: network origin and reputation.
+- **Cookies**: session and tracking state.
+
+Because none of this is documented, every X build can change the picture, and fixes have to be re-verified against live traffic each time. The diagnostics panel and counters exist so that when something breaks, reports can pinpoint which path stopped working.
+
 
 ---
 
-AgebypassX v2.5.0 uses a **multi-layer state interception system** covering:
+AgebypassX v2.5.1 uses a **multi-layer state interception system** covering:
 
 - `window.__INITIAL_STATE__`
 - `Object.assign`
@@ -223,7 +223,7 @@ The patcher searches relevant state objects with an iterative depth-first walk a
 
 ### Per-Content Media Patching
 
-X's current build labels individual posts instead of relying on those switches. AgebypassX 2.5.0 patches that data directly.
+X's current build labels individual posts instead of relying on those switches. AgebypassX 2.5.1 patches that data directly.
 
 The age-verification gate (the **Show** button):
 
@@ -268,7 +268,7 @@ or occasionally:
 1
 ```
 
-AgebypassX v2.5.0 preserves the original representation when applying the desired boolean state.
+AgebypassX v2.5.1 preserves the original representation when applying the desired boolean state.
 
 Examples:
 
@@ -482,7 +482,7 @@ and patches media fields in those results before the router or the stream reads 
 
 AgebypassX is designed to avoid blindly scanning everything X creates.
 
-Version 2.5.0 retains the iterative traversal introduced in 2.4.1; no real-world speed improvement has been measured. Hook counters show how often patching is attempted, not how much CPU time it takes.
+Version 2.5.1 retains the iterative traversal introduced in 2.4.1; no real-world speed improvement has been measured. Hook counters show how often patching is attempted, not how much CPU time it takes.
 
 ### Raw JSON Gate
 
@@ -842,7 +842,7 @@ Click the status dot and open DevTools Console.
 You may see something similar to:
 
 ```text
-[Nox] diagnostics v2.5.0
+[Nox] diagnostics v2.5.1
 
 status: ACTIVE | total errors: 0
 
@@ -972,7 +972,7 @@ Search for:
 [Nox]
 ```
 
-You should normally see a `[Nox] v2.5.0 loaded` line, followed by a `[Nox] ready` line that points you to the dot for diagnostics. On the experimental build the second line also ends with `experimental quotes: on`.
+You should normally see a `[Nox] v2.5.1 loaded` line, followed by a `[Nox] ready` line that points you to the dot for diagnostics. On the experimental build the second line also ends with `experimental quotes: on`.
 
 If there are no AgebypassX messages at all, the userscript may not be executing.
 
@@ -1086,7 +1086,7 @@ Open DevTools and filter for:
 ### Script Startup
 
 ```text
-[Nox] v2.5.0 loaded
+[Nox] v2.5.1 loaded
 ```
 
 The userscript has started executing. A `[Nox] ready` line follows once hook installation code has completed; on the experimental build it ends with `experimental quotes: on`.
@@ -1182,7 +1182,7 @@ If X changes its frontend architecture or feature configuration, reports contain
 <details>
 <summary>Expand version history (v2.5.1 experimental–v1.0)</summary>
 
-## v2.5.1: experimental, unreleased
+## v2.5.1: experimental branch
 
 - Resolve quoted posts that X withholds from timelines: learn the page's own `TweetResultByRestId` / `TweetDetail` requests from its `XMLHttpRequest` traffic, replay them per quote with only the id swapped, patch the result, and render an X-matching card in place of "This post is unavailable." Falls back from the first query to the second, which tells a withheld post apart from a deleted one.
 - Cards match X: header with profile links (avatar, name, handle) and a stretched link to the post; verified badge; `#hashtags`, `@mentions` and URLs as real links; X-style video player (seek, time, mute with volume, settings with playback speed / per-video quality / download, picture-in-picture, fullscreen, original-poster overlay); X-style GIF overlay with play/pause and the original poster.
