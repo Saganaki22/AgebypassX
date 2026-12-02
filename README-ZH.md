@@ -72,7 +72,7 @@ X 现在不再依赖旧版本所针对的功能开关，而是对单条帖子进
 
 ### 诊断面板
 
-点击状态指示点即可打开页面内诊断面板；**Escape** 或右上角的 ✕ 可收起面板。完整的计数器也会输出到控制台，现在新增了 `media warnings removed` 和 `content blur cleared`。（在本分支上，该面板之后已重写为实时自动更新；见下文**诊断**。）
+点击状态指示点即可打开页面内诊断面板；**Escape** 或右上角的 ✕ 可收起面板。完整的计数器也会输出到控制台，现在新增了 `media warnings removed` 和 `content blur cleared`。（在本分支上，该面板之后已重写为实时自动更新；见下文**工作原理**中的[**诊断**](#诊断)。）
 
 ### 2026 年 12 月 1 日真机验证
 
@@ -163,7 +163,7 @@ AgebypassX 被设计为完全在本地运行。
 AgebypassX 钩住这些路径，并在前端使用之前修补选定的客户端值。
 
 <details>
-<summary>展开：目标功能开关与按内容修补媒体</summary>
+<summary>展开：修补、拦截层、诊断、指示器、故障排除与测试</summary>
 
 ### 目标功能开关
 
@@ -246,8 +246,6 @@ legacy.possibly_sensitive : true   →  false      （按帖子）
 ```
 
 两者都只是显示标志：服务器本来就已经下发了标记为 `Available` 的媒体 URL。这里有两处刻意的限制。若 X 确实未下发某帖子的媒体，该帖子会保留提示，从而不会渲染出残缺的内容。而 `possibly_sensitive` 只在帖子的 `legacy` 对象上被修改： **用户**对象上的同一个键驱动的是单独的"Caution: this profile may include sensitive content"主页警告，它会被原样保留。
-
-</details>
 
 ---
 
@@ -1115,6 +1113,8 @@ npm test
 条错误。
 
 控制台警告输出有速率限制，以避免刷屏。
+
+</details>
 
 ---
 
