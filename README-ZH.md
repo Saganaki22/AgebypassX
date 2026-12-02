@@ -1073,27 +1073,11 @@ npm test
 
 欢迎提交 bug 报告。
 
-请开一个 issue：
+请打开一个 issue 并填写表单：
 
 https://github.com/Saganaki22/AgebypassX/issues
 
-请附上：
-
-- 浏览器名称。
-- 浏览器版本。
-- 用户脚本管理器。
-- 用户脚本管理器版本。
-- AgebypassX 版本。
-- 当前指示点状态。
-- `gate hits` 诊断信息。
-- `flags found` 诊断信息。
-- `flags changed` 诊断信息。
-- `flag process/write failures`。
-- 如相关，附上生日诊断信息。
-- 如存在，附上相关键诊断信息。
-- 相关的 `[Nox]` 错误。
-- 对发生情况的描述。
-- 复现该问题所需的步骤。
+表单会询问你的浏览器与用户脚本管理器、AgebypassX 版本、状态指示器，以及控制台中的诊断信息（点击指示点即可打印），还有对发生情况的描述和复现该问题所需的步骤。
 
 在公开发布之前，请从截图或控制台输出中移除个人信息。
 

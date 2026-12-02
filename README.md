@@ -1071,27 +1071,11 @@ Console warning output is rate-limited to avoid excessive spam.
 
 Bug reports are welcome.
 
-Open an issue:
+Open an issue and fill in the form:
 
 https://github.com/Saganaki22/AgebypassX/issues
 
-Please include:
-
-- Browser name.
-- Browser version.
-- Userscript manager.
-- Userscript manager version.
-- AgebypassX version.
-- Current dot status.
-- `gate hits` diagnostics.
-- `flags found` diagnostics.
-- `flags changed` diagnostics.
-- `flag process/write failures`.
-- Birthdate diagnostics if relevant.
-- Related-key diagnostics if present.
-- Relevant `[Nox]` errors.
-- Description of what happened.
-- Steps required to reproduce the issue.
+It asks for your browser and userscript manager, the AgebypassX version, the status indicator, and the diagnostics from the console (click the dot to print them), together with a description of what happened and the steps to reproduce.
 
 Please remove personal information from screenshots or console output before posting it publicly.
 
