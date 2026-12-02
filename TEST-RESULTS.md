@@ -1,9 +1,9 @@
 # AgebypassX validation
 
-## 2.5.1 experimental branch
+## 2.5.1 (released 2026-12-02)
 
 Run date: 2026-12-02. Environment: Windows, Node.js 24.14.0, jsdom 29.1.1, Chrome
-with Tampermonkey. Base: the 2.5.0 release plus the experimental quoted-post
+with Tampermonkey. Base: the 2.5.0 release plus the quoted-post
 resolver, the X-style card and player, and the rewritten diagnostics panel.
 
 | Check | Result |
@@ -231,7 +231,7 @@ per-content patching ran entirely through the `JSON.parse` gate.
 - The live check recorded here is one account, one browser, one region, one day.
   It does not establish behavior for other browsers or userscript managers, and
   X can change any of it without notice. Accounts and regions were covered
-  later: the 2.5.1 experimental build, which contains this release, has since
+  later: the 2.5.1 build, which contains this release, has since
   been checked hands-on on multiple accounts and regions (see above).
 - The `display_sensitive_media` value was inferred, not read: the capture tool
   redacted it, and it was taken to be off because X only draws that blur for a
