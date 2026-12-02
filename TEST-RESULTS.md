@@ -1,4 +1,93 @@
-# AgebypassX 2.5.0 validation
+# AgebypassX validation
+
+## 2.5.1 experimental (unreleased)
+
+Run date: 2026-12-02. Environment: Windows, Node.js 24.14.0, jsdom 29.1.1, Chrome
+with Tampermonkey. Base: the 2.5.0 release plus the experimental quoted-post
+resolver, the X-style card and player, and the rewritten diagnostics panel.
+
+| Check | Result |
+| --- | --- |
+| Full simulated-browser suite | 82 passed, 0 failed |
+| JavaScript syntax (`node --check`) | Passed |
+| `git diff --check` | Passed |
+
+The suite grew from 50 to 82 tests. The additions cover the resolver end to
+end: learning both requests (`TweetResultByRestId`, `TweetDetail`) through
+`XMLHttpRequest` and `fetch`; replaying with only the id swapped and the
+features preserved verbatim; the `TweetDetail` fallback for a post the first
+query returns empty; the `429` stop and the "un-stick" of everything still
+waiting; the no-relaunch guard (exactly one request per quote however slow);
+cross-reload caching with only non-secret shapes stored; the race in which an
+article is in the DOM before its card is painted; the rebuild after in-app
+navigation; and every withheld shape — empty result, null, missing field,
+tombstone. Deleted / suspended / protected posts are asserted to count as
+"unavailable", never as failures.
+
+The card is covered for its header targets (avatar, name and handle to the
+profile; the stretched link to the post; no link nested in a link), entity
+links located by code point (an emoji before a hashtag does not shift it), the
+verified badge surviving the cache, the player's controls and settings menus
+with this video's own qualities, the attribution overlay across its hover
+states, the GIF overlay, and the panel (live updates, thousands grouping,
+single-column layout, the copyable error block).
+
+### Live verification
+
+One Chrome session, one account described by its owner as unverified and
+unsubscribed, on a profile whose quoted posts are withheld. No account names,
+handles or post ids are recorded here.
+
+**Resolver, across a full scroll of that profile (~55,000 px, six timeline
+pages):** 109 withheld quotes detected, 59 rendered, no rate-limit stop. On a
+later load of the same profile every card came from the cache with **zero**
+new requests. Posts X has nothing for were counted "unavailable"; the "last
+error" row read `None`.
+
+**Race and navigation:** a quote whose article is painted before its card is
+rendered once the card appears; after an in-app navigation the card is put
+back without a refetch.
+
+**Card:** avatar, name and handle resolve to the author's profile; the
+post link is a real `/user/status/id` path (a link-quote whose permalink is a
+`t.co` redirect is corrected from the fetched author); `@mentions` and URLs
+in the text are real links; no nested anchors on any card.
+
+**Player:** the duration is shown before play from the post data with nothing
+loaded (`readyState 0`), so no buffering spinner appears on the timeline; all
+five controls present in Chrome including picture-in-picture and fullscreen;
+the settings menu opens below the gear, mounted on the page body so the card
+cannot clip it, and stays open past the control bar's quiet period; the volume
+slider has no dead zone between the button and the slider.
+
+**Panel:** opened by a click it stays open and updates itself while the page
+loads; every label and value on one line; unavailable posts shown apart from
+failures.
+
+### Not verified live
+
+- The GIF overlay (no GIF was among the posts that loaded) — covered by its
+  test only.
+- Seeking by dragging, quality switching, playback speed, download,
+  picture-in-picture and fullscreen — their logic is tested; the real video
+  behaviour needs a person at the screen.
+- Anything that depends on a real pointer (hover states, the pill, the
+  underline) and anything visual. Computed styles were confirmed; appearance
+  was not.
+- The resolver was exercised on one profile on one account. Other accounts,
+  regions and builds may see different withheld shapes.
+
+### Limits specific to this build
+
+- It is active, not passive: it makes authenticated requests to X's own API as
+  the signed-in user. Politeness limits are in place (3 in flight, 200 ms
+  apart, 60 per page, stop on 429), but the request budget is still spent.
+- It is a DOM overlay; nothing is injected into X's own store.
+- It depends on the requests X's page happens to make. A cold timeline load
+  never calls `TweetResultByRestId`; the shape is reused from an earlier load
+  and re-learned on the first `4xx` after X rotates it.
+
+## 2.5.0 (released 2026-12-01)
 
 Run date: 2026-12-01. Environment: Windows, Node.js 24.14.0, jsdom 29.1.1.
 Base: Saganaki22/AgebypassX commit `30fed62ea4ff01d0a5b7cd99a169efa6d7913ba3` (2.4.1)
@@ -10,7 +99,7 @@ script in jsdom and proves the patch logic handles the shapes it is given. The
 live check below proves those shapes are the ones X actually sends on the current
 build — for one account, one browser, one day. Neither substitutes for the other.
 
-## Simulated-browser suite
+### Simulated-browser suite
 
 | Check | Result |
 | --- | --- |
@@ -63,7 +152,7 @@ first implementation cleared `possibly_sensitive` on posts without usable
 media, which PR #22's existing test correctly rejected. The final build guards
 it the same way the interstitial removal is guarded.
 
-## Dependency audit
+### Dependency audit
 
 `npm audit` on the 2.4.1 lockfile reported two high-severity advisories, both
 in dev-only transitive dependencies of jsdom: `source-map-js` (event-loop
@@ -73,7 +162,7 @@ tree. `npm audit fix` applied semver-compatible bumps (`source-map-js`
 1.2.1 → 1.3.0, `undici` 7.29.1 → 7.30.2) and the full suite passed again on
 the updated install.
 
-## Live verification — 2026-12-01
+### Live verification — 2026-12-01
 
 One Chrome session on the reporter's own machine, one X account described as
 unverified and unsubscribed, Tampermonkey. The installed copy was served
@@ -122,20 +211,7 @@ still appears. And every payload arrived through `JSON.parse` and
 `Response.json` and TanStack hooks were correct but cold on this build. The
 per-content patching ran entirely through the `JSON.parse` gate.
 
-## Reproduce
-
-```sh
-npm ci --ignore-scripts
-npm run check
-npm test
-```
-
-To run against another userscript, set `AGEBYPASSX_TEST_SOURCE` to its file path
-before running the tests. The GitHub Actions workflow runs the checks on Node 22
-and 24 on pushes and pull requests. The results above are from the local Windows
-run; remote workflow results are recorded separately in GitHub Actions.
-
-## Limits
+### Limits
 
 - The live check is one account, one browser, one region, one day. It does not
   establish behavior for other accounts, regions, browsers, or userscript
@@ -155,7 +231,7 @@ run; remote workflow results are recorded separately in GitHub Actions.
 - jsdom does not establish real-browser rendering or userscript-injection
   behavior, and no scrolling-speed or anti-detection improvement is claimed.
 
-## History — 2.4.1 (2026-09-23)
+### History — 2.4.1 (2026-09-23)
 
 Recorded in the previous report and preserved for comparison. Environment:
 Windows, Node.js 24.14.0, jsdom 29.1.1, base `1921e34` (2.4.0).
@@ -176,3 +252,16 @@ That release also carried a user-reported live smoke check: ACTIVE status, zero
 recorded errors, successful flag writes. It was a self-report, not a controlled
 test, and it predates the current X build. The 2.5.0 live check above replaces
 it as the current evidence.
+
+## Reproduce (both versions)
+
+```sh
+npm ci --ignore-scripts
+npm run check
+npm test
+```
+
+To run against another userscript, set `AGEBYPASSX_TEST_SOURCE` to its file path
+before running the tests. The GitHub Actions workflow runs the checks on Node 22
+and 24 on pushes and pull requests. The results above are from the local Windows
+run; remote workflow results are recorded separately in GitHub Actions.
