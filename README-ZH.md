@@ -162,6 +162,9 @@ AgebypassX 被设计为完全在本地运行。
 
 AgebypassX 钩住这些路径，并在前端使用之前修补选定的客户端值。
 
+<details>
+<summary>展开：目标功能开关与按内容修补媒体</summary>
+
 ### 目标功能开关
 
 旧版机制会监视：
@@ -223,9 +226,9 @@ GraphQL 风格的功能条目：
 
 ### 按内容修补媒体
 
-X 当前版本不再依赖那些开关，而是对单条帖子进行标记。AgebypassX 2.5.0 直接修补这些数据。
+X 当前版本不再依赖那些开关，而是对单条帖子进行标记。AgebypassX 2.5.1 直接修补这些数据。
 
-年龄验证拦截页： **Show** 按钮：
+年龄验证拦截页（**Show** 按钮）：
 
 ```js
 media_visibility_results: {
@@ -235,7 +238,7 @@ media_visibility_results: {
 
 只要帖子中的每一个媒体条目都具有可用的 X CDN URL，它就会从帖子包装对象和媒体条目中被移除。
 
-一键敏感内容模糊遮罩： **View** 按钮。两个显示标志会被翻转，并与功能开关一样保持类型不变：
+一键敏感内容模糊遮罩（**View** 按钮）。两个显示标志会被翻转，并与功能开关一样保持类型不变：
 
 ```text
 display_sensitive_media : "false"  →  "true"     （账户偏好）
@@ -243,6 +246,8 @@ legacy.possibly_sensitive : true   →  false      （按帖子）
 ```
 
 两者都只是显示标志：服务器本来就已经下发了标记为 `Available` 的媒体 URL。这里有两处刻意的限制。若 X 确实未下发某帖子的媒体，该帖子会保留提示，从而不会渲染出残缺的内容。而 `possibly_sensitive` 只在帖子的 `legacy` 对象上被修改： **用户**对象上的同一个键驱动的是单独的"Caution: this profile may include sensitive content"主页警告，它会被原样保留。
+
+</details>
 
 ---
 

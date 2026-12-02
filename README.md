@@ -162,6 +162,9 @@ Modern X/Twitter pages receive application configuration and feature information
 
 AgebypassX hooks those paths and patches selected client-side values before the frontend uses them.
 
+<details>
+<summary>Expand: targeted feature flags and per-content media patching</summary>
+
 ### Targeted Feature Flags
 
 The legacy mechanism watches for:
@@ -243,6 +246,8 @@ legacy.possibly_sensitive : true   →  false      (per post)
 ```
 
 Both are display flags only: the server already sends the media URL marked `Available`. Two deliberate limits apply. A post whose media X actually withheld keeps its warning, so nothing renders broken. And `possibly_sensitive` is changed only on a post's `legacy` object. The same key on a **user** object drives the separate "Caution: this profile may include sensitive content" warning, which is left exactly as X sent it.
+
+</details>
 
 ---
 
