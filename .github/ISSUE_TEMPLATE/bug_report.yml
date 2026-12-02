@@ -1,0 +1,118 @@
+name: Bug report
+description: Something does not work as described. The status dot prints diagnostics that show which path stopped working, so please include them.
+title: "[Bug] "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this.
+        What makes a report actionable: what happened, the steps to reproduce it, and the diagnostics the status dot prints to the console.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you saw, and what you expected instead.
+      placeholder: Media stayed blurred after clicking View. I expected the image to open.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a profile timeline
+        2. Scroll to a post with media
+        3. ...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: browser
+    attributes:
+      label: Browser
+      options:
+        - Google Chrome
+        - Chromium
+        - Microsoft Edge
+        - Brave
+        - Firefox
+        - Safari
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: browser-version
+    attributes:
+      label: Browser version
+      description: Shown on your browser's About page, for example chrome://version.
+      placeholder: Version number
+    validations:
+      required: true
+
+  - type: dropdown
+    id: manager
+    attributes:
+      label: Userscript manager
+      options:
+        - Tampermonkey
+        - Violentmonkey
+        - Greasemonkey
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: manager-version
+    attributes:
+      label: Userscript manager version
+      placeholder: Version number
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: AgebypassX version
+      description: As listed by your userscript manager. The console also prints a `[Nox]` line with the version when the script loads.
+      placeholder: Version number
+    validations:
+      required: true
+
+  - type: dropdown
+    id: dot
+    attributes:
+      label: Status indicator
+      description: The dot in the top-right corner of X. If it is hidden, press Alt + . to show it.
+      options:
+        - Green
+        - Red
+        - No dot
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: "Click the status dot to print the full diagnostics to the console, then paste them here: gate hits, flags found, flags changed, flag process/write failures, birthdate, related keys, and any `[Nox]` errors."
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots or recordings (optional)
+      description: Paste or drag images into this box.
+    validations:
+      required: false
+
+  - type: markdown
+    attributes:
+      value: |
+        Please remove personal information from screenshots or console output before posting it publicly, including account names, handles and links to specific posts.
