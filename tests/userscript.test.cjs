@@ -49,7 +49,8 @@ function diagnostics(env) {
     changed: plain(last('flags changed:')[1]), failed: plain(last('flag process/write failures:')[1]),
     birthdate: plain(last('birthdate:')[1]),
     mediaWarnings: last('media warnings removed:')[1],
-    blur: plain(last('content blur cleared:')[1])
+    blur: plain(last('content blur cleared:')[1]),
+    xq: plain(last('experimental quotes:')[1])
   };
 }
 
@@ -344,6 +345,789 @@ test('the live permalink shape clears the age interstitial and the View blur in 
   assert.deepEqual(diagnostics(env).blur, { possiblySensitive: 1, displaySetting: 0 });
 });
 
+// Experimental quote resolution (experimental branch). X withholds a quoted
+// post from a timeline as "quoted_status_result": {} but keeps its id.
+const XQ_PARENT = '1000000000000000001', XQ_QUOTED = '1000000000000000002';
+const omittedQuotePayload = () => ({
+  data: { tweetResult: { result: { __typename: 'Tweet', rest_id: XQ_PARENT,
+    legacy: { full_text: 'parent text', quoted_status_id_str: XQ_QUOTED,
+      quoted_status_permalink: { url: 'https://x.com/quoted/status/' + XQ_QUOTED } },
+    quoted_status_result: {} } } }
+});
+// Mirrors the live TweetResultByRestId shape: __typename on the wrapper only,
+// camelCase mediaVisibilityResults, and NO __typename on the inner tweet.
+const quotedTweetPayload = () => ({
+  data: { tweetResult: { result: {
+    __typename: 'TweetWithVisibilityResults',
+    mediaVisibilityResults: { blurred_image_interstitial: { interstitial_action: 'AgeVerificationPrompt' } },
+    tweet: { rest_id: XQ_QUOTED,
+      core: { user_results: { result: { __typename: 'User', core: { name: 'Quoted Person', screen_name: 'quoted' },
+        avatar: { image_url: 'https://pbs.twimg.com/profile_images/1/a_normal.jpg' } } } },
+      legacy: { full_text: 'hello <b>not bold</b> & <img src=x onerror=1>', possibly_sensitive: true,
+        extended_entities: { media: [{ type: 'photo', media_url_https: 'https://pbs.twimg.com/media/q.jpg' }] } } }
+  } } }
+});
+// A video-only post: the text is nothing but the media link, and the real
+// content is the poster frame — the shape that rendered as a bare t.co before.
+const VIDEO_URL = 'https://t.co/FK8MbFOuMD';
+const videoQuotedTweetPayload = (opts) => ({
+  data: { tweetResult: { result: {
+    core: { user_results: { result: { __typename: 'User', core: { name: 'Example Author', screen_name: 'example_author' } } } },
+    legacy: { full_text: VIDEO_URL, possibly_sensitive: true,
+      entities: { media: [{ type: 'video', url: VIDEO_URL, media_url_https: 'https://pbs.twimg.com/amplify_video_thumb/1/img/x.jpg' }] },
+      extended_entities: { media: [{ type: 'video', media_url_https: 'https://pbs.twimg.com/amplify_video_thumb/1/img/x.jpg',
+        original_info: { width: 720, height: 1280 },
+        source_status_id_str: '1000000000000000003',
+        source_user_results: { result: { __typename: 'User', core: { name: 'Original Poster', screen_name: 'original_poster' }, avatar: { image_url: 'https://pbs.twimg.com/profile_images/9/original_poster_normal.jpg' }, is_blue_verified: true, verification: { verified: true, verified_type: 'Blue' } } },
+        allow_download_status: { allow_download: !(opts && opts.noDownload) },
+        video_info: { aspect_ratio: [9, 16], duration_millis: 10356, variants: [
+          { content_type: 'application/x-mpegURL', url: 'https://video.twimg.com/x/pl/a.m3u8' },   // HLS: not used
+          { content_type: 'video/mp4', bitrate: 320000, url: 'https://video.twimg.com/amplify_video/1/vid/avc1/320x354/low.mp4' },
+          { content_type: 'video/mp4', bitrate: 2176000, url: 'https://video.twimg.com/amplify_video/1/vid/avc1/960x720/high.mp4' }
+        ] } }] } }
+  } } }
+});
+const gifTweetPayload = () => {
+  const p = videoQuotedTweetPayload();
+  const m = p.data.tweetResult.result.legacy.extended_entities.media[0];
+  m.type = 'animated_gif';
+  m.media_url_https = 'https://pbs.twimg.com/tweet_video_thumb/EXAMPLEGIFAAAA1.jpg';
+  m.video_info.variants = [{ content_type: 'video/mp4', bitrate: 0, url: 'https://video.twimg.com/tweet_video/EXAMPLEGIFAAAA1.mp4' }];
+  // The GIF was reposted: X names its original author, who is verified.
+  m.source_user_results = { result: { __typename: 'User', core: { name: 'Gif Maker', screen_name: 'gif_maker' }, avatar: { image_url: 'https://pbs.twimg.com/profile_images/3/gif_maker_normal.jpg' }, is_blue_verified: true, verification: { verified: true } } };
+  return p;
+};
+// A fake page fetch: records calls, serves the quoted tweet for the resolver's id.
+// Enforces the native `this` rule (must be the window) — jsdom has no real fetch,
+// so without this an "Illegal invocation" bug passes tests but fails in Chrome.
+function mockFetch(w, { status = 200, emptyFromRest = false, delay = 0, video = false, noDownload = false, gif = false, noSource = false } = {}) {
+  const calls = [];
+  w.fetch = async function(input, init) {
+    if (this !== w) throw new TypeError("Failed to execute 'fetch' on 'Window': Illegal invocation");
+    const url = typeof input === 'string' ? input : input.url;
+    calls.push({ url, headers: init && init.headers, credentials: init && init.credentials });
+    if (delay) await new Promise(r => setTimeout(r, delay));
+    const id = (/[?&]variables=([^&]+)/.exec(url) || [])[1];
+    const vars = id ? JSON.parse(decodeURIComponent(id)) : {};
+    let body = '{}';
+    if (/\/TweetResultByRestId\b/.test(url) && vars.tweetId === XQ_QUOTED) {
+      let payload = gif ? gifTweetPayload() : video ? videoQuotedTweetPayload({ noDownload }) : quotedTweetPayload();
+      if (noSource) delete payload.data.tweetResult.result.legacy.extended_entities.media[0].source_user_results;
+      body = emptyFromRest ? '{"data":{"tweetResult":{}}}' : JSON.stringify(payload);
+    } else if (/\/TweetDetail\b/.test(url) && vars.focalTweetId === XQ_QUOTED) {
+      body = JSON.stringify(tweetDetailPayload());
+    }
+    return new w.Response(body, { status });
+  };
+  return calls;
+}
+// What TweetDetail returns: the tweet buried in a conversation timeline.
+const tweetDetailPayload = () => ({ data: { threaded_conversation_with_injections_v2: { instructions: [
+  { type: 'TimelineAddEntries', entries: [{ entryId: 'tweet-1', content: { entryType: 'TimelineTimelineItem',
+    itemContent: { itemType: 'TimelineTweet', tweet_results: { result: quotedTweetPayload().data.tweetResult.result } } } }] }
+] } } });
+const seedTemplate = w => w.fetch('https://x.com/i/api/graphql/QID123/TweetResultByRestId?variables=' +
+  encodeURIComponent(JSON.stringify({ tweetId: '1', withCommunity: false })) + '&features=' + encodeURIComponent(JSON.stringify({ a: true })),
+  { headers: { authorization: 'Bearer AAAA', 'x-csrf-token': 'ct0value', 'x-twitter-auth-type': 'OAuth2Session' } });
+const seedDetailTemplate = w => w.fetch('https://x.com/i/api/graphql/QIDDET/TweetDetail?variables=' +
+  encodeURIComponent(JSON.stringify({ focalTweetId: '1', withBirdwatchNotes: false })) + '&features=' + encodeURIComponent(JSON.stringify({ d: true })),
+  { headers: { authorization: 'Bearer AAAA', 'x-csrf-token': 'ct0value' } });
+const renderQuotedArticle = env => {
+  const a = env.document.createElement('article'); a.setAttribute('data-testid', 'tweet');
+  a.innerHTML = `<a href="/parent/status/${XQ_PARENT}">now</a><div><div>parent text</div><div>This post is unavailable.</div></div><a href="/quoted/status/${XQ_QUOTED}"></a>`;
+  env.document.querySelector('main').appendChild(a);
+  return a;
+};
+
+test('records a withheld quote from the payload and leaves a fully populated quote alone', t => {
+  const env = browser(t);
+  const full = { data: { tweetResult: { result: { __typename: 'Tweet', rest_id: '9', legacy: { quoted_status_id_str: '8' },
+    quoted_status_result: { result: { __typename: 'Tweet', legacy: {} } } } } } };
+  env.window.__INITIAL_STATE__ = { full, omitted: omittedQuotePayload() };
+  const xq = diagnostics(env).xq;
+  assert.equal(xq.omittedQuotes, 1);
+  assert.equal(xq.fetched, 0); assert.equal(xq.rendered, 0); assert.equal(xq.templateSeen, false);
+  assert.equal(diagnostics(env).status, 'ACTIVE');
+});
+
+test('the experimental resolver is off when the localStorage opt-out is set', t => {
+  const env = browser(t, w => w.localStorage.setItem('nox-experimental-quotes', '0'));
+  env.window.__INITIAL_STATE__ = omittedQuotePayload();
+  assert.equal(diagnostics(env).xq.omittedQuotes, 0);
+});
+
+test('learns the request from the page, fetches the withheld quote with only tweetId swapped, clears its interstitial and renders a card', async t => {
+  let calls;
+  const env = browser(t, w => { calls = mockFetch(w); });
+  await seedTemplate(env.window);
+  assert.equal(diagnostics(env).xq.templateSeen, true);
+  env.window.__INITIAL_STATE__ = omittedQuotePayload();
+  const article = renderQuotedArticle(env);
+  await new Promise(r => setTimeout(r, 900));
+
+  const resolverCall = calls.find(c => /TweetResultByRestId/.test(c.url) && decodeURIComponent(c.url).includes(XQ_QUOTED));
+  assert.ok(resolverCall, 'resolver must replay TweetResultByRestId for the quoted id');
+  const vars = JSON.parse(decodeURIComponent((/[?&]variables=([^&]+)/.exec(resolverCall.url) || [])[1]));
+  assert.equal(vars.tweetId, XQ_QUOTED); assert.equal(vars.withCommunity, false);      // other variables preserved
+  assert.match(decodeURIComponent(resolverCall.url), /"a":true/);                        // features preserved verbatim
+  assert.equal(resolverCall.credentials, 'include');
+  assert.equal(resolverCall.headers.authorization, 'Bearer AAAA');
+  assert.equal(resolverCall.headers['x-csrf-token'], 'ct0value');
+
+  const card = article.querySelector('.nox-quoted');
+  assert.ok(card, 'card rendered in place of the notice');
+  assert.equal(card.getAttribute('data-nox-quoted'), XQ_QUOTED);
+  assert.equal(card.tagName, 'DIV', 'the card is a container, not one big link, so media can be interactive');
+  // Header targets, exactly as on X: avatar, name and @handle go to the author's
+  // profile; the stretched link beneath them (the blank header space) opens the post.
+  assert.equal(card.querySelector('a.nqx-avatar-link').getAttribute('href'), '/quoted');
+  assert.equal(card.querySelector('a.nqx-avatar-link img.nqx-avatar').src, 'https://pbs.twimg.com/profile_images/1/a_normal.jpg');
+  assert.equal(card.querySelector('.nqx-head-link').getAttribute('href'), '/quoted/status/' + XQ_QUOTED);
+  assert.equal(card.querySelector('a.nqx-name').getAttribute('href'), '/quoted');
+  assert.equal(card.querySelector('a.nqx-handle').getAttribute('href'), '/quoted');
+  assert.equal(card.querySelector('a a'), null, 'no link nested in a link');
+  assert.equal(card.querySelector('.nqx-name').textContent, 'Quoted Person');
+  assert.equal(card.querySelector('.nqx-handleline .nqx-handle').textContent, '@quoted', 'handle sits on its own line under the name, as on X');
+  assert.equal(card.querySelector('.nqx-media').src, 'https://pbs.twimg.com/media/q.jpg?name=small');
+  assert.equal(article.textContent.includes('This post is unavailable'), false);
+
+  // Tweet text is user content: rendered as text, never parsed as HTML.
+  assert.equal(card.querySelector('.nqx-text').textContent, 'hello <b>not bold</b> & <img src=x onerror=1>');
+  assert.equal(card.querySelector('b, img[onerror]'), null);
+
+  const d = diagnostics(env);
+  assert.equal(d.xq.omittedQuotes, 1); assert.equal(d.xq.fetched, 1); assert.equal(d.xq.rendered, 1); assert.equal(d.xq.failed, 0);
+  assert.equal(d.mediaWarnings, 1);            // the fetched post's interstitial was cleared by the normal patcher
+  assert.equal(d.status, 'ACTIVE');
+});
+
+test('a 429 stops the resolver and nothing is rendered', async t => {
+  let calls;
+  const env = browser(t, w => { calls = mockFetch(w, { status: 429 }); });
+  await seedTemplate(env.window);
+  env.window.__INITIAL_STATE__ = omittedQuotePayload();
+  const article = renderQuotedArticle(env);
+  await new Promise(r => setTimeout(r, 900));
+  assert.equal(calls.filter(c => decodeURIComponent(c.url).includes(XQ_QUOTED)).length, 1);
+  assert.equal(article.querySelector('.nox-quoted'), null);
+  assert.equal(article.textContent.includes('This post is unavailable'), true);
+  const xq = diagnostics(env).xq;
+  assert.equal(xq.failed, 1); assert.equal(xq.rendered, 0); assert.equal(xq.stopped, true);
+});
+
+test('a template learned on an earlier load is reused, with auth re-learned from an unrelated GraphQL call', async t => {
+  let calls;
+  const tpl = 'https://x.com/i/api/graphql/QID999/TweetResultByRestId?variables=' +
+    encodeURIComponent(JSON.stringify({ tweetId: '1' })) + '&features=' + encodeURIComponent(JSON.stringify({ b: false }));
+  const env = browser(t, w => { w.localStorage.setItem('nox-xq-template', tpl); calls = mockFetch(w); });
+  // No permalink visit this load. Auth comes from any GraphQL call the page makes.
+  await env.window.fetch('https://x.com/i/api/graphql/OTHER/UserByScreenName?variables=%7B%7D',
+    { headers: { authorization: 'Bearer BBBB', 'x-csrf-token': 'ct0b' } });
+  env.window.__INITIAL_STATE__ = omittedQuotePayload();
+  const article = renderQuotedArticle(env);
+  await new Promise(r => setTimeout(r, 900));
+  const call = calls.find(c => decodeURIComponent(c.url).includes(XQ_QUOTED));
+  assert.ok(call, 'resolver ran without a permalink visit this load');
+  assert.match(call.url, /QID999/);                                   // persisted query id
+  assert.match(decodeURIComponent(call.url), /"b":false/);            // persisted features
+  assert.equal(call.headers.authorization, 'Bearer BBBB');             // auth from the unrelated call
+  assert.equal(call.headers['x-csrf-token'], 'ct0b');
+  assert.ok(article.querySelector('.nox-quoted'));
+  assert.equal(diagnostics(env).xq.rendered, 1);
+});
+
+test('falls back to TweetDetail when TweetResultByRestId returns empty, swapping focalTweetId only', async t => {
+  let calls;
+  const env = browser(t, w => { calls = mockFetch(w, { emptyFromRest: true }); });
+  await seedTemplate(env.window);
+  await seedDetailTemplate(env.window);
+  assert.equal(diagnostics(env).xq.templateDetailSeen, true);
+  env.window.__INITIAL_STATE__ = omittedQuotePayload();
+  const article = renderQuotedArticle(env);
+  await new Promise(r => setTimeout(r, 1200));
+
+  const rest = calls.find(c => /TweetResultByRestId/.test(c.url) && decodeURIComponent(c.url).includes(XQ_QUOTED));
+  const detail = calls.find(c => /\/TweetDetail\b/.test(c.url) && decodeURIComponent(c.url).includes(XQ_QUOTED));
+  assert.ok(rest && detail, 'both queries were tried, in that order');
+  assert.ok(calls.indexOf(rest) < calls.indexOf(detail));
+  const dv = JSON.parse(decodeURIComponent((/[?&]variables=([^&]+)/.exec(detail.url) || [])[1]));
+  assert.equal(dv.focalTweetId, XQ_QUOTED);
+  assert.equal(dv.withBirdwatchNotes, false);                           // other variables preserved
+  assert.match(decodeURIComponent(detail.url), /"d":true/);              // features preserved verbatim
+  assert.equal(detail.headers.authorization, 'Bearer AAAA');
+  assert.equal(detail.credentials, 'include');
+
+  const card = article.querySelector('.nox-quoted');
+  assert.ok(card, 'card rendered from the fallback result');
+  assert.equal(card.querySelector('.nqx-name').textContent, 'Quoted Person');
+  const xq = diagnostics(env).xq;
+  assert.equal(xq.detailFallbacks, 1); assert.equal(xq.rendered, 1); assert.equal(xq.failed, 0); assert.equal(xq.lastError, null);
+  assert.equal(env.window.localStorage.getItem('nox-xq-template-detail').includes('QIDDET'), true);
+});
+
+test('the notice becomes a loading label while resolving, and X\'s own text returns only if both queries are empty', async t => {
+  let calls;
+  const env = browser(t, w => { calls = mockFetch(w, { emptyFromRest: true, delay: 350 }); });
+  await seedTemplate(env.window);                 // no TweetDetail template learned: both queries come up empty
+  env.window.__INITIAL_STATE__ = omittedQuotePayload();
+  const article = renderQuotedArticle(env);
+  await new Promise(r => setTimeout(r, 250));
+  assert.equal(article.textContent.includes('This post is unavailable'), false, 'the broken-looking notice is gone immediately');
+  assert.ok(article.querySelector('[data-nox-pending="' + XQ_QUOTED + '"]'), 'loading label stands in its place');
+  assert.equal(article.textContent.includes('Loading'), true);
+
+  await new Promise(r => setTimeout(r, 1500));
+  assert.equal(article.querySelector('.nox-quoted'), null);
+  assert.equal(article.textContent.includes('This post is unavailable'), true, 'restored, so the card is honest about the miss');
+  assert.equal(article.querySelector('[data-nox-pending]'), null);
+  // A slow request must not be relaunched on every scan tick while in flight.
+  assert.equal(calls.filter(c => /TweetResultByRestId/.test(c.url) && decodeURIComponent(c.url).includes(XQ_QUOTED)).length, 1,
+    'exactly one request for the quote, however long it takes');
+  const xq = diagnostics(env).xq;
+  // Unavailable (deleted / suspended / protected): X itself has nothing for it.
+  // Not a failure, so it is not reported as one.
+  assert.equal(xq.gone, 1); assert.equal(xq.failed, 0); assert.equal(xq.detailFallbacks, 1);
+  assert.equal(xq.lastError, null, 'an unavailable post is not an error');
+});
+
+test('a video-only quote renders a real player on its highest-bitrate mp4, not a poster or the bare t.co link', async t => {
+  const env = browser(t, w => { mockFetch(w, { video: true }); });
+  await seedTemplate(env.window);
+  env.window.__INITIAL_STATE__ = omittedQuotePayload();
+  const article = renderQuotedArticle(env);
+  await new Promise(r => setTimeout(r, 900));
+  const card = article.querySelector('.nox-quoted');
+  assert.ok(card, 'card rendered');
+  assert.equal(card.querySelector('.nqx-name').textContent, 'Example Author');
+  assert.equal(card.querySelector('.nqx-head-link').getAttribute('href'), '/example_author/status/' + XQ_QUOTED);   // the real author, from the fetched post
+  const video = card.querySelector('video.nqx-video');
+  assert.ok(video, 'a real <video> element');
+  assert.equal(video.getAttribute('src'), 'https://video.twimg.com/amplify_video/1/vid/avc1/960x720/high.mp4');   // highest-bitrate mp4, never the HLS manifest
+  assert.equal(video.getAttribute('poster'), 'https://pbs.twimg.com/amplify_video_thumb/1/img/x.jpg');
+  assert.equal(video.playsInline, true);
+  // Nothing loads before play, so the native buffering spinner never shows; the box gets its
+  // size from the payload's aspect ratio instead of from loaded metadata.
+  assert.equal(video.preload, 'none');
+  assert.equal(video.style.aspectRatio, '9 / 16');
+  // X's player: one centred play button over the poster, X-style bar hidden until play, native controls never used.
+  assert.equal(video.controls, false);
+  const wrap = card.querySelector('.nqx-player');
+  const big = wrap.querySelector('button.nqx-bigplay');
+  assert.ok(big && wrap.contains(video), 'centred play button over the video');
+  assert.equal(big.getAttribute('aria-label'), 'Play video');
+  assert.notEqual(env.window.getComputedStyle(big).display, 'none');
+  const bar = wrap.querySelector('.nqx-bar');
+  assert.ok(bar, 'control bar exists');
+  assert.equal(bar.classList.contains('nqx-show'), false, 'bar hidden before the first play');
+  assert.ok(bar.querySelector('.nqx-seek'), 'seek track on top');
+  const labels = Array.from(bar.querySelectorAll('.nqx-ctl')).map(b => b.getAttribute('aria-label'));
+  assert.deepEqual(labels, ['Play', 'Mute', 'Settings'], 'play / mute / settings; PiP and fullscreen only where the browser offers them (jsdom has neither)');
+  assert.equal(bar.querySelector('.nqx-time').textContent, '0:00 / 0:10', "X's stated length shows before play, instead of 0:00 / 0:00");
+
+  big.click();
+  assert.ok(wrap.classList.contains('nqx-playing'));
+  assert.equal(env.window.getComputedStyle(big).display, 'none', 'the centred button disappears on play');
+  assert.equal(bar.classList.contains('nqx-show'), true, 'the bar appears on play');
+  assert.equal(video.controls, false, 'still no native bar — the X-style one is used');
+  assert.equal(video.closest('a'), null, 'the player is not inside a link, so its controls receive the click');
+  // Neither the button nor the video area lets a click reach X's "click anywhere opens the tweet" handler.
+  let bubbled = false;
+  article.addEventListener('click', () => { bubbled = true; });
+  big.click();
+  video.dispatchEvent(new env.window.Event('click', { bubbles: true, cancelable: true }));
+  assert.equal(bubbled, false);
+  assert.equal(card.querySelector('.nqx-text'), null, 'the media link is not shown as text');
+  assert.equal(card.textContent.includes('t.co'), false);
+  assert.equal(diagnostics(env).xq.rendered, 1);
+});
+
+test('the settings menu offers playback speed, this video\'s own qualities, and download', async t => {
+  const env = browser(t, w => { mockFetch(w, { video: true }); });
+  await seedTemplate(env.window);
+  env.window.__INITIAL_STATE__ = omittedQuotePayload();
+  renderQuotedArticle(env);
+  await new Promise(r => setTimeout(r, 900));
+  const card = env.document.querySelector('.nox-quoted');
+  const video = card.querySelector('video');
+  assert.equal(card.querySelector('.nqx-pop'), null, 'the menu is not mounted until opened');
+  const gear = card.querySelector('[aria-label="Settings"]');
+  gear.click();
+  // It opens BELOW the gear, mounted on the page body so the card cannot clip it.
+  const pop = env.document.querySelector('body > .nqx-pop');
+  assert.ok(pop && pop.classList.contains('nqx-open'), 'menu mounted on the body and open');
+  assert.equal(env.window.getComputedStyle(pop).position, 'fixed');
+  assert.equal(pop.textContent.includes('Loaded by AgebypassX'), false);
+  assert.equal(card.querySelector('.nqx-badge'), null, 'no footer label on the card');
+  const items = () => Array.from(pop.querySelectorAll('.nqx-pop-item')).map(d => d.textContent.replace(/\s+/g, ' ').trim());
+  assert.deepEqual(items(), ['Playback speed· 1x', 'Video quality· Auto (720p)', 'Download video']);
+
+  // An outside click, or a click elsewhere in the player, closes it.
+  await new Promise(r => setTimeout(r, 20));                                   // listener attaches on the next tick
+  env.document.body.dispatchEvent(new env.window.Event('click', { bubbles: true }));
+  assert.equal(env.document.querySelector('.nqx-pop'), null, 'closed by an outside click');
+  gear.click();
+  await new Promise(r => setTimeout(r, 20));
+  assert.ok(env.document.querySelector('.nqx-pop'));
+  video.dispatchEvent(new env.window.Event('click', { bubbles: true, cancelable: true }));
+  assert.equal(env.document.querySelector('.nqx-pop'), null, 'closed by a click elsewhere in the player');
+  gear.click();
+  await new Promise(r => setTimeout(r, 20));
+  assert.ok(env.document.querySelector('.nqx-pop'));
+
+  // Speed: eight options, the current one checked.
+  pop.querySelectorAll('.nqx-pop-item')[0].click();
+  assert.equal(pop.querySelector('.nqx-pop-head').textContent, 'Playback speed');
+  assert.ok(pop.querySelector('.nqx-pop-head [aria-label="Back"]'), 'sub-menu has a back button');
+  const speeds = Array.from(pop.querySelectorAll('.nqx-pop-opt'));
+  assert.deepEqual(speeds.map(d => d.querySelector('span').textContent), ['0.25x', '0.5x', '0.75x', '1x', '1.25x', '1.5x', '1.75x', '2x']);
+  assert.equal(speeds[3].querySelector('svg circle').getAttribute('fill'), '#1d9bf0', '1x is checked');
+  speeds[5].click();
+  assert.equal(video.playbackRate, 1.5);
+  assert.equal(items()[0], 'Playback speed· 1.5x', 'menu reflects the new speed');
+
+  // Quality: built from this video's variants, highest first, plus Auto.
+  pop.querySelectorAll('.nqx-pop-item')[1].click();
+  assert.equal(pop.querySelector('.nqx-pop-head').textContent, 'Video quality');
+  const qs = Array.from(pop.querySelectorAll('.nqx-pop-opt')).map(d => d.querySelector('span').textContent);
+  assert.deepEqual(qs, ['Auto (720p)', '720p', '354p'], 'labels come from each variant URL, per video');
+  pop.querySelectorAll('.nqx-pop-opt')[2].click();
+  assert.equal(video.getAttribute('src'), 'https://video.twimg.com/amplify_video/1/vid/avc1/320x354/low.mp4');
+  assert.equal(items()[1], 'Video quality· 354p');
+  pop.querySelectorAll('.nqx-pop-item')[1].click();
+  pop.querySelectorAll('.nqx-pop-opt')[0].click();                      // back to Auto
+  assert.equal(video.getAttribute('src'), 'https://video.twimg.com/amplify_video/1/vid/avc1/960x720/high.mp4');
+});
+
+test('a video whose post forbids download offers no download item', async t => {
+  const env = browser(t, w => { mockFetch(w, { video: true, noDownload: true }); });
+  await seedTemplate(env.window);
+  env.window.__INITIAL_STATE__ = omittedQuotePayload();
+  renderQuotedArticle(env);
+  await new Promise(r => setTimeout(r, 900));
+  const card = env.document.querySelector('.nox-quoted');
+  card.querySelector('[aria-label="Settings"]').click();
+  const items = Array.from(env.document.querySelectorAll('.nqx-pop-item')).map(d => d.textContent);
+  assert.equal(items.some(t => /Download video/.test(t)), false, 'respects X\'s allow_download=false');
+  assert.equal(items.length, 2);
+});
+
+test('replaces X\'s own filled "unavailable" box, not just its text, so the box fill never shows behind the card', async t => {
+  const env = browser(t, w => { mockFetch(w); });
+  await seedTemplate(env.window);
+  env.window.__INITIAL_STATE__ = omittedQuotePayload();
+  // Mirrors the live DOM: X's quote box (filled, bordered, padded) > wrapper > notice.
+  const a = env.document.createElement('article'); a.setAttribute('data-testid', 'tweet');
+  a.innerHTML = `<a href="/parent/status/${XQ_PARENT}">now</a>` +
+    `<div class="x-quote-box" style="background-color: rgb(22, 24, 28); border: 1px solid rgb(32, 35, 39); border-radius: 16px; padding: 12px">` +
+    `<div><div>This post is unavailable.</div></div></div>`;
+  env.document.querySelector('main').appendChild(a);
+  await new Promise(r => setTimeout(r, 900));
+  assert.equal(a.querySelector('.x-quote-box'), null, 'X\'s box is replaced, not left wrapping the card');
+  const card = a.querySelector('.nox-quoted');
+  assert.ok(card, 'card rendered');
+  assert.equal(card.parentElement, a, 'the card sits exactly where X\'s box was');
+  assert.equal(env.window.getComputedStyle(card).backgroundColor, 'rgba(0, 0, 0, 0)', 'card is transparent and inherits the page theme');
+  assert.equal(a.innerHTML.includes('rgb(22, 24, 28)'), false);
+});
+
+test('a 429 un-sticks every remaining quote instead of leaving "Loading…" forever', async t => {
+  let calls;
+  const env = browser(t, w => { calls = mockFetch(w, { status: 429 }); });
+  await seedTemplate(env.window);
+  const second = { data: { tweetResult: { result: { __typename: 'Tweet', rest_id: '222',
+    legacy: { full_text: 'p2', quoted_status_id_str: '999' }, quoted_status_result: {} } } } };
+  env.window.__INITIAL_STATE__ = { a: omittedQuotePayload(), b: second };
+  const a1 = renderQuotedArticle(env);
+  const a2 = env.document.createElement('article'); a2.setAttribute('data-testid', 'tweet');
+  a2.innerHTML = '<a href="/p/status/222">now</a><div><div>p2</div><div>This post is unavailable.</div></div>';
+  env.document.querySelector('main').appendChild(a2);
+  await new Promise(r => setTimeout(r, 1500));
+  for (const a of [a1, a2]) {
+    assert.equal(a.textContent.includes('Loading'), false, 'nothing is stuck on the loading label');
+    assert.equal(a.textContent.includes('This post is unavailable'), true, "X's own text is back");
+    assert.equal(a.querySelector('a.nox-quoted'), null);
+  }
+  assert.equal(diagnostics(env).xq.stopped, true);
+  // Launches are spaced one per tick, so the stop lands before the second quote is ever requested.
+  assert.equal(calls.filter(c => /TweetResultByRestId/.test(c.url) && !c.url.includes('%22tweetId%22%3A%221%22')).length, 1);
+});
+
+test('a resolved quote is cached across loads, so a refresh renders it with no new request', async t => {
+  let calls;
+  const first = browser(t, w => { calls = mockFetch(w); });
+  await seedTemplate(first.window);
+  first.window.__INITIAL_STATE__ = omittedQuotePayload();
+  renderQuotedArticle(first);
+  await new Promise(r => setTimeout(r, 900));
+  assert.ok(first.document.querySelector('.nox-quoted'));
+  const stored = JSON.parse(first.window.localStorage.getItem('nox-xq-cache-v3'));
+  assert.ok(stored[XQ_QUOTED] && typeof stored[XQ_QUOTED].t === 'number');
+  assert.match(stored[XQ_QUOTED].v.legacy.full_text, /^hello/);
+  assert.equal(stored[XQ_QUOTED].v.core.user_results.result.core.screen_name, 'quoted');
+  assert.equal(stored[XQ_QUOTED].v.views, undefined, 'only what the card renders is kept');
+
+  let calls2;
+  const second = browser(t, w => { calls2 = mockFetch(w); w.localStorage.setItem('nox-xq-cache-v3', first.window.localStorage.getItem('nox-xq-cache-v3')); });
+  second.window.__INITIAL_STATE__ = omittedQuotePayload();
+  const art = renderQuotedArticle(second);
+  await new Promise(r => setTimeout(r, 600));
+  const card = art.querySelector('.nox-quoted');
+  assert.ok(card, 'rendered straight from the cache');
+  assert.equal(card.querySelector('.nqx-name').textContent, 'Quoted Person');
+  assert.equal(card.querySelector('.nqx-avatar').src, 'https://pbs.twimg.com/profile_images/1/a_normal.jpg');
+  assert.equal(card.querySelector('.nqx-media').src, 'https://pbs.twimg.com/media/q.jpg?name=small');
+  assert.equal(calls2.filter(c => /TweetResultByRestId/.test(c.url)).length, 0, 'no request on reload');
+});
+
+test('a resolved quote is not forgotten when its article is in the DOM before its card is painted (the race that missed random posts)', async t => {
+  let calls;
+  const first = browser(t, w => { calls = mockFetch(w); });
+  await seedTemplate(first.window);
+  first.window.__INITIAL_STATE__ = omittedQuotePayload();
+  renderQuotedArticle(first);
+  await new Promise(r => setTimeout(r, 900));
+  const cached = first.window.localStorage.getItem('nox-xq-cache-v3');
+
+  // Next load: the article shell renders first, X's quote card paints a moment later.
+  const second = browser(t, w => { w.localStorage.setItem('nox-xq-cache-v3', cached); });
+  second.window.__INITIAL_STATE__ = omittedQuotePayload();
+  const a = second.document.createElement('article'); a.setAttribute('data-testid', 'tweet');
+  a.innerHTML = `<a href="/parent/status/${XQ_PARENT}">now</a><div><div>parent text</div></div>`;   // no quote card yet
+  second.document.querySelector('main').appendChild(a);
+  await new Promise(r => setTimeout(r, 500));                       // a scan has run and found nothing to replace
+  assert.equal(a.querySelector('.nox-quoted'), null);
+  const card = second.document.createElement('div'); card.textContent = 'This post is unavailable.';
+  a.querySelector('div').appendChild(card);                          // the card paints afterwards
+  await new Promise(r => setTimeout(r, 900));
+  assert.ok(a.querySelector('.nox-quoted'), 'rendered as soon as the card appeared — the quote was not forgotten');
+});
+
+test('a resolved quote is put back after X rebuilds the timeline, as on SPA back-navigation, without a refetch', async t => {
+  let calls;
+  const env = browser(t, w => { calls = mockFetch(w); });
+  await seedTemplate(env.window);
+  env.window.__INITIAL_STATE__ = omittedQuotePayload();
+  const a = renderQuotedArticle(env);
+  await new Promise(r => setTimeout(r, 900));
+  assert.ok(a.querySelector('.nox-quoted'));
+  const fetchedOnce = calls.filter(c => decodeURIComponent(c.url).includes(XQ_QUOTED)).length;
+  assert.equal(fetchedOnce, 1);
+  // X re-mounts the timeline: same tweet, fresh DOM, X's notice back in place.
+  a.innerHTML = `<a href="/parent/status/${XQ_PARENT}">now</a><div><div>parent text</div><div>This post is unavailable.</div></div><a href="/quoted/status/${XQ_QUOTED}"></a>`;
+  await new Promise(r => setTimeout(r, 900));
+  assert.ok(a.querySelector('.nox-quoted'), 'card restored');
+  assert.equal(a.textContent.includes('This post is unavailable'), false);
+  assert.equal(calls.filter(c => decodeURIComponent(c.url).includes(XQ_QUOTED)).length, 1, 'no refetch');
+});
+
+test('tombstones — the shape later timeline pages carry — count as withheld quotes', t => {
+  const env = browser(t);
+  const tomb = (result) => ({ __typename: 'Tweet', rest_id: '7' + Math.random().toString(36).slice(2, 6),
+    legacy: { quoted_status_id_str: '8' + Math.random().toString(36).slice(2, 6) }, quoted_status_result: { result } });
+  const missingField = { __typename: 'Tweet', rest_id: '70', legacy: { quoted_status_id_str: '80' } };
+  env.window.__INITIAL_STATE__ = [tomb({ __typename: 'TweetUnavailable' }), tomb({ __typename: 'TweetTombstone', text: 'This post is unavailable.' }),
+    tomb(null), missingField];
+  assert.equal(diagnostics(env).xq.omittedQuotes, 4);
+});
+
+test('a verified account gets the blue badge right after the name, on a fresh fetch and from the cache', async t => {
+  const verifiedPayload = () => { const p = quotedTweetPayload(); const u = p.data.tweetResult.result.tweet.core.user_results.result;
+    u.is_blue_verified = true; u.verification = { verified: true, verified_type: 'Blue' }; p.data.tweetResult.result.tweet.legacy.created_at = new Date(Date.now() - 2 * 36e5).toISOString(); return p; };
+  let calls;
+  const first = browser(t, w => {
+    calls = [];
+    w.fetch = async function(input, init) {
+      if (this !== w) throw new TypeError('Illegal invocation');
+      const url = typeof input === 'string' ? input : input.url; calls.push({ url });
+      return new w.Response(decodeURIComponent(url).includes(XQ_QUOTED) ? JSON.stringify(verifiedPayload()) : '{}');
+    };
+  });
+  await seedTemplate(first.window);
+  first.window.__INITIAL_STATE__ = omittedQuotePayload();
+  renderQuotedArticle(first);
+  await new Promise(r => setTimeout(r, 900));
+  const card1 = first.document.querySelector('.nox-quoted');
+  const badge1 = card1.querySelector('.nqx-verified');
+  assert.ok(badge1, 'badge present');
+  assert.equal(badge1.previousElementSibling.className, 'nqx-name', 'directly after the display name');
+  assert.equal(badge1.querySelector('svg path').getAttribute('fill'), '#1d9bf0');
+  assert.equal(card1.querySelector('.nqx-when').textContent, ' · 2h');
+
+  // And from the cache on the next load: verification must survive the slimming.
+  const second = browser(t, w => { w.localStorage.setItem('nox-xq-cache-v3', first.window.localStorage.getItem('nox-xq-cache-v3')); });
+  second.window.__INITIAL_STATE__ = omittedQuotePayload();
+  renderQuotedArticle(second);
+  await new Promise(r => setTimeout(r, 900));
+  const badge2 = second.document.querySelector('.nox-quoted .nqx-verified');
+  assert.ok(badge2, 'badge survives the cache');
+  assert.equal(badge2.previousElementSibling.className, 'nqx-name');
+  assert.equal(second.document.querySelector('.nox-quoted .nqx-when').textContent, ' · 2h');
+});
+
+test('while playing and unhovered, the player shows the original poster and time at bottom-left; hovering swaps in the bar', async t => {
+  const env = browser(t, w => { mockFetch(w, { video: true }); });
+  await seedTemplate(env.window);
+  env.window.__INITIAL_STATE__ = omittedQuotePayload();
+  renderQuotedArticle(env);
+  await new Promise(r => setTimeout(r, 900));
+  const wrap = env.document.querySelector('.nqx-player');
+  const attrib = wrap.querySelector('.nqx-attrib');
+  const link = attrib.querySelector('a.nqx-attrib-link');
+  assert.ok(attrib && link, 'attribution overlay present, with the avatar+name as its link');
+  assert.equal(link.querySelector('.nqx-attrib-name').textContent, 'Original Poster');                    // the original poster, not the reposter
+  assert.equal(link.querySelector('img').src, 'https://pbs.twimg.com/profile_images/9/original_poster_normal.jpg');
+  assert.equal(link.getAttribute('href'), '/original_poster/status/1000000000000000003', 'links to the original post');
+  // Verified badge on the chip: shown while unhovered, hidden once the bar is up, as on X.
+  const vbadge = link.querySelector('.nqx-attrib-verified');
+  assert.ok(vbadge && vbadge.previousElementSibling.classList.contains('nqx-attrib-name'), 'badge right after the name, because the source author is verified');
+  assert.notEqual(env.window.getComputedStyle(vbadge).display, 'none', 'shown unhovered');
+  assert.equal(attrib.querySelector('.nqx-attrib-time').parentElement, attrib, 'time sits outside the hover rectangle');
+  // Before any click, unhovered: the chip is already on the poster; no counter yet (0:00 is meaningless).
+  assert.equal(wrap.classList.contains('nqx-idle'), true, 'starts in the unhovered state');
+  assert.equal(wrap.classList.contains('nqx-noattrib'), false);
+  assert.equal(env.window.getComputedStyle(attrib).display, 'flex', 'original-poster chip visible before play');
+  assert.equal(env.window.getComputedStyle(attrib.querySelector('.nqx-attrib-time')).display, 'none', 'no 0:00 counter before play');
+
+  wrap.querySelector('.nqx-bigplay').click();                                                       // play
+  assert.equal(wrap.classList.contains('nqx-playing'), true);
+  // jsdom cannot play media; present the element as playing, as a browser would be now.
+  const video = wrap.querySelector('video');
+  Object.defineProperty(video, 'paused', { configurable: true, get: () => false });
+  assert.equal(wrap.classList.contains('nqx-idle'), false, 'bar is up right after play, so no overlay yet');
+  wrap.dispatchEvent(new env.window.Event('mouseleave'));                                           // mouse leaves while playing
+  assert.equal(wrap.classList.contains('nqx-idle'), true, 'overlay stands in for the hidden bar');
+  assert.notEqual(env.window.getComputedStyle(attrib.querySelector('.nqx-attrib-time')).display, 'none', 'counter runs once playing');
+  assert.match(attrib.querySelector('.nqx-attrib-time').textContent, /^\d+:\d\d$/, 'overlay carries the running time');
+  wrap.dispatchEvent(new env.window.MouseEvent('mousemove', { bubbles: true }));                     // hover
+  assert.equal(wrap.classList.contains('nqx-idle'), false, 'hovering brings the bar back');
+  assert.equal(wrap.querySelector('.nqx-bar').classList.contains('nqx-show'), true);
+  assert.equal(env.window.getComputedStyle(attrib).display, 'flex', 'the chip itself stays visible when the player is hovered');
+  assert.equal(env.window.getComputedStyle(attrib.querySelector('.nqx-attrib-time')).display, 'none', 'only the time steps aside for the bar');
+  assert.equal(env.window.getComputedStyle(vbadge).display, 'none', 'and the badge does too: name only while hovered');
+
+  // Time formats: the unhovered overlay counts up; the hovered bar shows elapsed / total;
+  // minutes carry past 59 so a long video reads 62:03 rather than switching to hours.
+  Object.defineProperty(video, 'duration', { configurable: true, get: () => 3723 });
+  video.currentTime = 63;
+  video.dispatchEvent(new env.window.Event('timeupdate'));
+  assert.equal(wrap.querySelector('.nqx-time').textContent, '1:03 / 62:03');
+  assert.equal(attrib.querySelector('.nqx-attrib-time').textContent, '1:03');
+
+  // Its click is left for X's own router, unlike the rest of the player.
+  let reachedArticle = false;
+  wrap.closest('article').addEventListener('click', () => { reachedArticle = true; });
+  link.dispatchEvent(new env.window.Event('click', { bubbles: true, cancelable: true }));
+  assert.equal(reachedArticle, true);
+  wrap.querySelector('[aria-label="Mute"]').dispatchEvent(new env.window.Event('click', { bubbles: true, cancelable: true }));
+  assert.equal(reachedArticle, true, 'other controls still do not reach the article handler');
+});
+
+test('#hashtags, @mentions and URLs in the repost text are real links, located by code point so an emoji does not shift them', async t => {
+  // "Loving this 🔥 #weekend with @someone — see https://t.co/abc #vibes" — 66 code points;
+  // the emoji is ONE code point but TWO UTF-16 units, so index-based slicing must use code points.
+  const TEXT = 'Loving this \u{1F525} #weekend with @someone \u2014 see https://t.co/abc #vibes';
+  const payload = () => ({ data: { tweetResult: { result: { __typename: 'Tweet', rest_id: XQ_QUOTED,
+    core: { user_results: { result: { __typename: 'User', core: { name: 'Quoted Person', screen_name: 'quoted' } } } },
+    legacy: { full_text: TEXT, possibly_sensitive: true,
+      entities: {
+        hashtags: [{ text: 'weekend', indices: [14, 22] }, { text: 'vibes', indices: [60, 66] }],
+        user_mentions: [{ screen_name: 'someone', indices: [28, 36] }],
+        urls: [{ url: 'https://t.co/abc', expanded_url: 'https://example.com/x', display_url: 'example.com/x', indices: [43, 59] }]
+      } } } } } });
+  const serve = (w, p) => { w.fetch = async function(input, init) {
+    if (this !== w) throw new TypeError('Illegal invocation');
+    const url = typeof input === 'string' ? input : input.url;
+    return new w.Response(decodeURIComponent(url).includes(XQ_QUOTED) ? JSON.stringify(p()) : '{}');
+  }; };
+  const first = browser(t, w => serve(w, payload));
+  await seedTemplate(first.window);
+  first.window.__INITIAL_STATE__ = omittedQuotePayload();
+  renderQuotedArticle(first);
+  await new Promise(r => setTimeout(r, 900));
+  const tx = first.document.querySelector('.nox-quoted .nqx-text');
+  assert.ok(tx, 'text block rendered');
+  assert.equal(tx.textContent, 'Loving this \u{1F525} #weekend with @someone \u2014 see example.com/x #vibes',
+    'text intact with the emoji, the URL shown as its display_url as X does');
+  const links = Array.from(tx.querySelectorAll('a.nqx-link'));
+  assert.deepEqual(links.map(a => [a.textContent, a.getAttribute('href')]), [
+    ['#weekend', '/hashtag/weekend'], ['@someone', '/someone'], ['example.com/x', 'https://example.com/x'], ['#vibes', '/hashtag/vibes'],
+  ]);
+  assert.equal(links[2].getAttribute('target'), '_blank', 'URLs open externally');
+  assert.equal(links[2].getAttribute('rel'), 'noopener nofollow');
+  assert.equal(tx.querySelector('a a'), null, 'no link nested in a link');
+  assert.equal(tx.closest('a'), null, 'the text is not inside the header link');
+  // A click on a link is left alone; a click on the text itself is handled (it opens the post).
+  const ev = target => { const e = new first.window.Event('click', { bubbles: true, cancelable: true }); target.dispatchEvent(e); return e; };
+  assert.equal(ev(links[0]).defaultPrevented, false);
+  assert.equal(ev(tx).defaultPrevented, true);
+
+  // From the cache too: the entity ranges survive slimming.
+  const second = browser(t, w => { w.localStorage.setItem('nox-xq-cache-v3', first.window.localStorage.getItem('nox-xq-cache-v3')); });
+  second.window.__INITIAL_STATE__ = omittedQuotePayload();
+  renderQuotedArticle(second);
+  await new Promise(r => setTimeout(r, 900));
+  assert.equal(second.document.querySelectorAll('.nox-quoted .nqx-text a.nqx-link').length, 4);
+});
+
+test('starting playback from the small play button also removes the centred one', async t => {
+  const env = browser(t, w => { mockFetch(w, { video: true }); });
+  await seedTemplate(env.window);
+  env.window.__INITIAL_STATE__ = omittedQuotePayload();
+  renderQuotedArticle(env);
+  await new Promise(r => setTimeout(r, 900));
+  const wrap = env.document.querySelector('.nqx-player');
+  const video = wrap.querySelector('video');
+  const big = wrap.querySelector('.nqx-bigplay');
+  assert.notEqual(env.window.getComputedStyle(big).display, 'none', 'centred button present before play');
+  wrap.querySelector('[aria-label="Play"]').click();                 // the small one in the bar
+  video.dispatchEvent(new env.window.Event('play'));                  // jsdom has no playback; the browser fires this itself
+  assert.ok(wrap.classList.contains('nqx-playing'));
+  assert.equal(env.window.getComputedStyle(big).display, 'none', 'centred button gone');
+  assert.ok(wrap.querySelector('.nqx-bar').classList.contains('nqx-show'));
+});
+
+test('a quote whose permalink is a t.co redirect still links to the real /user/status/id path', async t => {
+  const env = browser(t, w => { mockFetch(w); });
+  await seedTemplate(env.window);
+  // A "link quote": the parent's text links to the post through t.co.
+  const p = omittedQuotePayload();
+  p.data.tweetResult.result.legacy.quoted_status_permalink = { url: 'https://t.co/LyzafFzsDD' };
+  env.window.__INITIAL_STATE__ = p;
+  renderQuotedArticle(env);
+  await new Promise(r => setTimeout(r, 900));
+  const card = env.document.querySelector('.nox-quoted');
+  assert.equal(card.querySelector('.nqx-head-link').getAttribute('href'), '/quoted/status/' + XQ_QUOTED);
+});
+
+test('the settings menu stays open past the control bar\'s quiet period while the video plays, and goes only on a dismiss click', async t => {
+  const env = browser(t, w => { mockFetch(w, { video: true }); });
+  await seedTemplate(env.window);
+  env.window.__INITIAL_STATE__ = omittedQuotePayload();
+  renderQuotedArticle(env);
+  await new Promise(r => setTimeout(r, 900));
+  const wrap = env.document.querySelector('.nqx-player');
+  const video = wrap.querySelector('video');
+  wrap.querySelector('.nqx-bigplay').click();
+  Object.defineProperty(video, 'paused', { configurable: true, get: () => false });   // jsdom cannot play
+  video.dispatchEvent(new env.window.Event('play'));
+  const gear = wrap.querySelector('[aria-label="Settings"]');
+  gear.click();
+  await new Promise(r => setTimeout(r, 20));
+  assert.ok(env.document.querySelector('.nqx-pop'), 'open');
+  await new Promise(r => setTimeout(r, 3200));                                            // longer than the 2.5s quiet period
+  assert.ok(env.document.querySelector('.nqx-pop'), 'still open: using the menu is not "idle"');
+  assert.ok(wrap.querySelector('.nqx-bar').classList.contains('nqx-show'), 'and the bar it belongs to is still up');
+  gear.click();                                                                            // the gear dismisses it
+  assert.equal(env.document.querySelector('.nqx-pop'), null);
+});
+
+test('a GIF loops muted under X\'s overlay: play/pause, "GIF", and the original poster with a badge when verified', async t => {
+  const env = browser(t, w => { mockFetch(w, { gif: true }); });
+  await seedTemplate(env.window);
+  env.window.__INITIAL_STATE__ = omittedQuotePayload();
+  renderQuotedArticle(env);
+  await new Promise(r => setTimeout(r, 900));
+  const card = env.document.querySelector('.nox-quoted');
+  const wrap = card.querySelector('.nqx-gif');
+  const video = wrap.querySelector('video');
+  assert.ok(wrap && video);
+  assert.equal(video.muted, true); assert.equal(video.loop, true); assert.equal(video.autoplay, true);
+  assert.equal(video.src, 'https://video.twimg.com/tweet_video/EXAMPLEGIFAAAA1.mp4');
+  assert.equal(wrap.querySelector('.nqx-bigplay, .nqx-bar'), null, 'no poster button or seek bar on a GIF');
+  const bar = wrap.querySelector('.nqx-gifbar');
+  assert.deepEqual(Array.from(bar.children).map(e => e.className), ['nqx-gif-btn', 'nqx-gif-label', 'nqx-gif-who']);
+  assert.equal(bar.querySelector('.nqx-gif-label').textContent, 'GIF');
+  const who = bar.querySelector('.nqx-gif-who');
+  assert.equal(who.querySelector('span').textContent, 'Gif Maker', 'the original poster, not the reposter');
+  assert.equal(who.querySelector('img').src, 'https://pbs.twimg.com/profile_images/3/gif_maker_normal.jpg');
+  assert.ok(who.querySelector('svg circle'), 'verified badge shown because the source author is verified');
+  assert.equal(who.getAttribute('href'), '/gif_maker/status/1000000000000000003');
+  // Play / pause flips the button between pause and the play triangle.
+  const b = bar.querySelector('.nqx-gif-btn');
+  assert.equal(b.getAttribute('aria-label'), 'Play');               // jsdom cannot autoplay, so it starts paused
+  video.dispatchEvent(new env.window.Event('play'));
+  assert.equal(b.getAttribute('aria-label'), 'Pause');
+  b.click();                                                       // pauses
+  video.dispatchEvent(new env.window.Event('pause'));
+  assert.equal(b.getAttribute('aria-label'), 'Play');
+  assert.ok(b.querySelector('svg path').getAttribute('d').includes('l11-7z'), 'a play triangle');
+  // The button pauses only; it never opens the tweet. The poster link is left for X's router.
+  let reached = false; card.closest('article').addEventListener('click', () => { reached = true; });
+  b.click();
+  assert.equal(reached, false);
+  who.dispatchEvent(new env.window.Event('click', { bubbles: true, cancelable: true }));
+  assert.equal(reached, true);
+});
+
+test('a video with no separate original poster shows no empty box before play, and just the running time once playing', async t => {
+  const env = browser(t, w => { mockFetch(w, { video: true, noSource: true }); });
+  await seedTemplate(env.window);
+  env.window.__INITIAL_STATE__ = omittedQuotePayload();
+  renderQuotedArticle(env);
+  await new Promise(r => setTimeout(r, 900));
+  const wrap = env.document.querySelector('.nqx-player');
+  const attrib = wrap.querySelector('.nqx-attrib');
+  assert.equal(wrap.classList.contains('nqx-noattrib'), true);
+  assert.equal(attrib.querySelector('.nqx-attrib-link'), null);
+  assert.equal(env.window.getComputedStyle(attrib).display, 'none', 'nothing to put in the box, so no box before play');
+  wrap.dispatchEvent(new env.window.MouseEvent('mousemove', { bubbles: true }));
+  assert.equal(env.window.getComputedStyle(attrib).display, 'none', 'nor on hover before play');
+  wrap.querySelector('.nqx-bigplay').click();
+  const video = wrap.querySelector('video');
+  Object.defineProperty(video, 'paused', { configurable: true, get: () => false });
+  video.dispatchEvent(new env.window.Event('play'));
+  wrap.dispatchEvent(new env.window.Event('mouseleave'));
+  assert.equal(env.window.getComputedStyle(attrib).display, 'flex', 'once playing, the running time stands in');
+  assert.equal(attrib.querySelector('.nqx-attrib-time').textContent, '0:00');
+});
+
+test('a media-only post shows no empty text block', async t => {
+  const env = browser(t, w => { mockFetch(w, { video: true }); });
+  await seedTemplate(env.window);
+  env.window.__INITIAL_STATE__ = omittedQuotePayload();
+  renderQuotedArticle(env);
+  await new Promise(r => setTimeout(r, 900));
+  assert.equal(env.document.querySelector('.nox-quoted .nqx-text'), null);
+});
+
+test('an unverified account gets no badge', async t => {
+  const env = browser(t, w => { mockFetch(w); });
+  await seedTemplate(env.window);
+  env.window.__INITIAL_STATE__ = omittedQuotePayload();
+  renderQuotedArticle(env);
+  await new Promise(r => setTimeout(r, 900));
+  assert.equal(env.document.querySelector('.nox-quoted .nqx-verified'), null);
+});
+
+test('learns the template through XMLHttpRequest, which is what the current X build uses for GraphQL', async t => {
+  let calls;
+  const tpl = 'https://x.com/i/api/graphql/QIDXHR/TweetResultByRestId?variables=' +
+    encodeURIComponent(JSON.stringify({ tweetId: '1' })) + '&features=' + encodeURIComponent(JSON.stringify({ c: true }));
+  const env = browser(t, w => {
+    calls = mockFetch(w);                                    // the resolver's own transport
+    w.XMLHttpRequest = class { open() {} setRequestHeader() {} send() {} };  // the page's transport, no network
+  });
+  const xp = env.window.XMLHttpRequest.prototype;
+  assert.equal(xp.open.name, 'open'); assert.equal(xp.send.name, 'send'); assert.equal(xp.setRequestHeader.name, 'setRequestHeader');
+  const xhr = new env.window.XMLHttpRequest();
+  xhr.open('GET', tpl);
+  xhr.setRequestHeader('authorization', 'Bearer CCCC');
+  xhr.setRequestHeader('X-CSRF-Token', 'ct0c');              // XHR header names arrive in any case
+  xhr.send();
+  assert.equal(diagnostics(env).xq.templateSeen, true);
+
+  env.window.__INITIAL_STATE__ = omittedQuotePayload();
+  const article = renderQuotedArticle(env);
+  await new Promise(r => setTimeout(r, 900));
+  const call = calls.find(c => decodeURIComponent(c.url).includes(XQ_QUOTED));
+  assert.ok(call);
+  assert.match(call.url, /QIDXHR/);
+  assert.equal(call.headers.authorization, 'Bearer CCCC');
+  assert.equal(call.headers['x-csrf-token'], 'ct0c');
+  assert.ok(article.querySelector('.nox-quoted'));
+  assert.equal(env.window.localStorage.getItem('nox-xq-template').includes('QIDXHR'), true);
+});
+
 test('reports whether an initial-state object was observed independently of hook health', t => {
   const env = browser(t);
   assert.equal(Object.hasOwn(env.window, '__INITIAL_STATE__'), true);
@@ -355,33 +1139,171 @@ test('reports whether an initial-state object was observed independently of hook
   assert.deepEqual(diagnostics(env).observed, { initialStateObject: true, knownFlags: false });
 });
 
-test('diagnostics panel refreshes its snapshot and closes with Escape or the visibility hotkey', t => {
+test('the diagnostics panel updates itself while open, shows what explains a miss, and closes with Escape or the hotkey', async t => {
   const env = browser(t);
   const dot = env.document.getElementById('nox-indicator');
   const panel = env.document.getElementById('nox-diagnostics');
   const values = () => Array.from(panel.querySelectorAll('dd'), node => node.textContent);
+  const labels = () => Array.from(panel.querySelectorAll('dt'), node => node.textContent);
   assert.equal(panel.hidden, true);
   assert.equal(dot.getAttribute('aria-controls'), panel.id);
 
   dot.click();
   assert.equal(dot.getAttribute('aria-expanded'), 'true');
   assert.equal(panel.hidden, false);
-  assert.deepEqual(values(), ['Active', 'No', '0 of 6', '0', '0']);
-  env.window.__INITIAL_STATE__ = { unrelated: true };
-  const refresh = panel.querySelector('button');
-  refresh.click();
-  assert.equal(values()[1], 'Yes');
+  assert.deepEqual(labels(), ['Status', 'Media warnings removed', 'Content blur cleared', 'Quoted posts', 'Last error']);
+  assert.deepEqual(values(), ['Active', '0', '0', '0 seen · 0 shown', 'None']);
+  assert.equal(Array.from(panel.querySelectorAll('button')).some(b => b.textContent === 'Refresh'), false, 'no Refresh button: it updates itself');
 
-  refresh.focus();
-  refresh.dispatchEvent(new env.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  // Changes are picked up without any click.
+  const warning = '{"type":"photo","media_url_https":"https://pbs.twimg.com/media/x.jpg","sensitive_media_warning":{"adult_content":true}}';
+  env.window.__INITIAL_STATE__ = omittedQuotePayload();          // one withheld quote seen
+  env.window.JSON.parse(warning);                                 // one media warning removed
+  await new Promise(r => setTimeout(r, 600));
+  assert.equal(values()[1], '1', 'media warnings update live');
+  assert.equal(values()[3], '1 seen · 0 shown');
+
+  // Escape closes, focus returns to the dot, and the live updates stop.
+  const toggle = env.document.getElementById('nox-dot-toggle');
+  toggle.focus();
+  toggle.dispatchEvent(new env.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   assert.equal(panel.hidden, true);
   assert.equal(env.document.activeElement, dot);
   assert.equal(dot.getAttribute('aria-expanded'), 'false');
+  const before = values().join('|');
+  env.window.JSON.parse(warning);
+  await new Promise(r => setTimeout(r, 600));
+  assert.equal(values().join('|'), before, 'no updates while closed');
 
   dot.click();
   dot.dispatchEvent(new env.window.KeyboardEvent('keydown', { code: 'Period', altKey: true, bubbles: true }));
   assert.equal(dot.dataset.hidden, 'true');
   assert.equal(panel.hidden, true);
+});
+
+test('the panel groups thousands and never reflows into columns, however large the counters grow', async t => {
+  const env = browser(t);
+  const dot = env.document.getElementById('nox-indicator');
+  const panel = env.document.getElementById('nox-diagnostics');
+  dot.click();
+  // 1,500 media warnings in one payload.
+  const media = Array.from({ length: 1500 }, (_, i) => ({ type: 'photo', media_url_https: 'https://pbs.twimg.com/media/' + i + '.jpg', sensitive_media_warning: { adult_content: true } }));
+  env.window.JSON.parse(JSON.stringify({ list: media }));
+  await new Promise(r => setTimeout(r, 600));
+  const vals = Array.from(panel.querySelectorAll('dd'), n => n.textContent);
+  assert.equal(vals[1], '1,500', 'thousands grouped');
+  const dts = Array.from(panel.querySelectorAll('dt'));
+  const cols = getComputedStyle => getComputedStyle(panel.querySelector('dl')).gridTemplateColumns.split(' ').length;
+  assert.equal(cols(env.window.getComputedStyle), 1, 'single column: label, then value beneath');
+  // Every value starts at the panel's left edge, i.e. nothing sits beside a label.
+  const dl = panel.querySelector('dl').getBoundingClientRect().left;
+  for (const dd of panel.querySelectorAll('dd')) assert.ok(Math.abs(dd.getBoundingClientRect().left - dl) < 1);
+  for (const dt of dts) assert.ok(Math.abs(dt.getBoundingClientRect().left - dl) < 1);
+});
+
+test('the last error shows in full in a sideways-scrolling code block that copies on click', async t => {
+  let calls;
+  const env = browser(t, w => { calls = mockFetch(w, { status: 429 }); });
+  await seedTemplate(env.window);
+  env.window.__INITIAL_STATE__ = omittedQuotePayload();
+  renderQuotedArticle(env);
+  await new Promise(r => setTimeout(r, 900));                        // the 429 is recorded as the last error
+  env.document.getElementById('nox-indicator').click();
+  await new Promise(r => setTimeout(r, 500));
+  const code = env.document.querySelector('#nox-diagnostics dd.nox-err code.nox-code');
+  assert.ok(code, 'last error rendered as a code block');
+  assert.equal(code.textContent, 'HTTP 429', 'the full stored message, not truncated');
+  assert.equal(env.window.getComputedStyle(code).whiteSpace, 'pre', 'one line');
+  assert.equal(env.window.getComputedStyle(code).overflowX, 'auto', 'scrolls sideways instead of overflowing');
+  assert.equal(code.getAttribute('role'), 'button');
+  code.click();                                                      // jsdom has no clipboard: it selects the text and says so
+  await new Promise(r => setTimeout(r, 20));
+  assert.ok(['true', 'manual'].includes(code.getAttribute('data-copied')));
+  assert.ok(env.window.getSelection().toString().length > 0 || code.getAttribute('data-copied') === 'true');
+  await new Promise(r => setTimeout(r, 1600));
+  assert.equal(code.hasAttribute('data-copied'), false, 'the flash goes away');
+});
+
+test('the panel heading shows the version as a link to the releases page, in a new tab', t => {
+  const env = browser(t);
+  const link = env.document.querySelector('#nox-diagnostics h2 a');
+  assert.ok(link, 'heading contains a link');
+  assert.match(link.textContent, /^AgebypassX v\d+\.\d+\.\d+$/);
+  assert.equal(link.getAttribute('href'), 'https://github.com/Saganaki22/AgebypassX/releases');
+  assert.equal(link.getAttribute('target'), '_blank');
+  assert.equal(link.getAttribute('rel'), 'noopener');
+  assert.equal(env.document.getElementById('nox-diagnostics-title'), link.parentNode);
+});
+
+test('the panel footer shows the dot preference and can change it in place', t => {
+  const env = browser(t);
+  const panel = env.document.getElementById('nox-diagnostics');
+  const dot = env.document.getElementById('nox-indicator');
+  const state = env.document.getElementById('nox-dot-state');
+  const toggle = env.document.getElementById('nox-dot-toggle');
+  const warn = env.document.getElementById('nox-dot-warn');
+  const x = panel.querySelector('.nox-x');
+  assert.equal(panel.querySelector('button').hidden, true);   // first button is the corner ✕, hidden while the dot is visible
+  assert.equal(state.textContent, 'Shown');
+  assert.equal(toggle.textContent, 'Hide dot');
+  assert.equal(warn.hidden, true, 'no warning while the dot is visible');
+  assert.ok(x, 'corner close button exists');
+  assert.equal(x.getAttribute('aria-label'), 'Close');
+  assert.equal(x.hidden, true, '✕ only appears once the dot is hidden');
+
+  dot.click();                          // open the panel
+  assert.equal(panel.hidden, false);
+  toggle.click();
+  assert.equal(dot.dataset.hidden, 'true');
+  assert.equal(env.window.localStorage.getItem('nox-indicator-hidden'), '1');
+  assert.equal(panel.hidden, false, 'hiding from inside the panel keeps the panel open so the warning is readable');
+  assert.equal(state.textContent, 'Hidden');
+  assert.equal(toggle.textContent, 'Show dot');
+  assert.equal(warn.hidden, false);
+  assert.match(warn.textContent, /Alt \+ \./);
+  assert.equal(warn.getAttribute('role'), 'status');
+  assert.equal(env.window.getComputedStyle(warn).color, 'rgb(224, 36, 94)');   // red, X's own error colour
+  assert.equal(x.hidden, false, '✕ appears once the dot is hidden');
+
+  toggle.click();
+  assert.equal(dot.dataset.hidden, 'false');
+  assert.equal(env.window.localStorage.getItem('nox-indicator-hidden'), '0');
+  assert.equal(state.textContent, 'Shown');
+  assert.equal(toggle.textContent, 'Hide dot');
+  assert.equal(warn.hidden, true);
+  assert.equal(x.hidden, true);
+
+  env.document.getElementById('nox-dot-toggle').click();   // hide again, then the ✕ closes it
+  assert.equal(x.hidden, false);
+  x.click();                            // the ✕ closes it
+  assert.equal(panel.hidden, true);
+});
+
+test('the footer reflects a hidden preference from load; the hotkey is the way back, and hiding via it closes an open panel', t => {
+  const env = browser(t, w => w.localStorage.setItem('nox-indicator-hidden', '1'));
+  const panel = env.document.getElementById('nox-diagnostics');
+  const dot = env.document.getElementById('nox-indicator');
+  const state = env.document.getElementById('nox-dot-state');
+  const toggle = env.document.getElementById('nox-dot-toggle');
+  const hotkey = () => env.document.dispatchEvent(new env.window.KeyboardEvent('keydown', { code: 'Period', altKey: true, bubbles: true, cancelable: true }));
+  // Loaded hidden: the footer says so, the red warning is up, and the panel is closed because a hidden dot cannot open it.
+  assert.equal(state.textContent, 'Hidden');
+  assert.equal(toggle.textContent, 'Show dot');
+  assert.equal(env.document.getElementById('nox-dot-warn').hidden, false);
+  assert.equal(panel.hidden, true);
+
+  hotkey();                               // show the dot
+  assert.equal(dot.dataset.hidden, 'false');
+  assert.equal(state.textContent, 'Shown');
+  assert.equal(toggle.textContent, 'Hide dot');
+
+  dot.click();                            // open the panel
+  assert.equal(panel.hidden, false);
+  hotkey();                               // hide via the hotkey: closes the panel
+  assert.equal(dot.dataset.hidden, 'true');
+  assert.equal(panel.hidden, true);
+  assert.equal(state.textContent, 'Hidden');
+  assert.equal(toggle.textContent, 'Show dot');
 });
 
 test('patches every known flag in direct, wrapped and GraphQL forms without changing value types', t => {
