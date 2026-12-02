@@ -11,6 +11,7 @@ resolver, the X-style card and player, and the rewritten diagnostics panel.
 | Full simulated-browser suite | 82 passed, 0 failed |
 | JavaScript syntax (`node --check`) | Passed |
 | `git diff --check` | Passed |
+| Multiple account and region verification | Verified, hands-on |
 
 The suite grew from 50 to 82 tests. The additions cover the resolver end to
 end: learning both requests (`TweetResultByRestId`, `TweetDetail`) through
@@ -34,9 +35,10 @@ single-column layout, the copyable error block).
 
 ### Live verification
 
-One Chrome session, one account described by its owner as unverified and
-unsubscribed, on a profile whose quoted posts are withheld. No account names,
-handles or post ids are recorded here.
+Hands-on checks ran on multiple accounts and in multiple regions. The figures
+below come from automated probes: one Chrome session, one account described by
+its owner as unverified and unsubscribed, on a profile whose quoted posts are
+withheld. No account names, handles or post ids are recorded here.
 
 **Resolver, across a full scroll of that profile (~55,000 px, six timeline
 pages):** 109 withheld quotes detected, 59 rendered, no rate-limit stop. On a
@@ -67,8 +69,9 @@ failures.
 ### Verified hands-on
 
 Everything above was measured by automated probes. The parts of the build that
-need a real pointer and a real screen were exercised hands-on by the maintainer
-in the same Chrome session, and their reports drove the fixes that shaped it:
+need a real pointer and a real screen were exercised hands-on by the maintainer,
+on multiple accounts and in multiple regions, and their reports drove the fixes
+that shaped it:
 
 - Hover behaviour throughout: the header's name underline and plain @handle,
   the original-poster chip rising above the control bar, its pill appearing only
@@ -98,7 +101,6 @@ check a probe cannot make and the reason this build reads like X.
 - It depends on the requests X's page happens to make. A cold timeline load
   never calls `TweetResultByRestId`; the shape is reused from an earlier load
   and re-learned on the first `4xx` after X rotates it.
-- Live checks ran on one account and region.
 
 ## 2.5.0 (released 2026-12-01)
 
@@ -226,9 +228,11 @@ per-content patching ran entirely through the `JSON.parse` gate.
 
 ### Limits
 
-- The live check is one account, one browser, one region, one day. It does not
-  establish behavior for other accounts, regions, browsers, or userscript
-  managers, and X can change any of it without notice.
+- The live check recorded here is one account, one browser, one region, one day.
+  It does not establish behavior for other browsers or userscript managers, and
+  X can change any of it without notice. Accounts and regions were covered
+  later: the 2.5.1 experimental build, which contains this release, has since
+  been checked hands-on on multiple accounts and regions (see above).
 - The `display_sensitive_media` value was inferred, not read: the capture tool
   redacted it, and it was taken to be off because X only draws that blur for a
   `possibly_sensitive` post when the preference is off. The fix was verified

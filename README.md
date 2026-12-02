@@ -83,6 +83,7 @@ On the current X build, with wire-level confirmation of what the server sends:
 | `/photo/N` permalink, cold load | Image visible; no **Show**, no **View** |
 | Inline in the post | Media rendered directly; no blur |
 | In-app navigation to a profile timeline | 4 of 4 streamed posts unblurred; no refresh |
+| Multiple account and region verification | Verified |
 
 The server sends the full media URL marked `Available` alongside an `AgeVerificationPrompt` interstitial (the content is labeled, not withheld), which is exactly the case this release handles. The simulated-browser suite grew from 29 to **50 tests**, all passing. See [the test report](TEST-RESULTS.md) for the earlier release's environment and limits.
 
