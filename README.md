@@ -92,7 +92,7 @@ The server sends the full media URL marked `Available` alongside an `AgeVerifica
 This project is getting harder to maintain. X does not disclose how it decides to restrict content, and that decision is no longer a single feature switch. Based on what we observe, we suspect a combination of factors influences it:
 
 - **Geopolitics**: which country the request comes from.
-- **Account age estimation**: how old X believes the account or its owner is.
+- **Account age estimation**: how old X believes the account or its owner is. X can also estimate age from other signals, including the email address and the phone number on the account.
 - **IP address**: network origin and reputation.
 - **Cookies**: session and tracking state.
 
@@ -427,6 +427,7 @@ The gate looks for:
 - Known target feature names.
 - `birthdate`
 - `featureSwitch`
+- Media-warning and content-blur fields.
 
 If nothing relevant is present, the object is returned without a deep traversal.
 
@@ -495,6 +496,7 @@ Before walking data returned through `JSON.parse`, the script performs a single 
 - Target feature names.
 - `birthdate`
 - `featureSwitch`
+- Media-warning and content-blur fields.
 
 If none are present, no full patch is performed.
 
@@ -1015,6 +1017,8 @@ In the console, `data observed` distinguishes a healthy hook from data the scrip
 Click the indicator and inspect:
 
 ```text
+media warnings removed
+content blur cleared
 flags found
 flags changed
 flag process/write failures
@@ -1031,8 +1035,9 @@ X may have:
 - Added or changed experiments.
 - Added server-side enforcement.
 - Changed how the frontend consumes feature state.
+- Estimated your age from other signals, including the email address and phone number on the account.
 
-The diagnostic counters are designed to make these cases easier to identify.
+The diagnostic counters are designed to make these cases easier to identify. The last one is decided on X's side, from the account's own details, so nothing in the browser can change it.
 
 ---
 
