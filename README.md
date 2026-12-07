@@ -1,8 +1,8 @@
-# 🛡️ AgebypassX v2.5.1
+# 🛡️ AgebypassX v2.5.2
 
 **English** | [简体中文](README-ZH.md)
 
-*Last updated: December 2, 2026*
+*Last updated: December 7, 2026*
 
 A lightweight Tampermonkey userscript designed to modify X/Twitter's client-side age and sensitive-media state directly in the browser.
 
@@ -15,6 +15,18 @@ If AgebypassX is useful to you, please consider supporting the work that keeps i
 - **Crypto:** addresses are listed on the GitHub account page: https://github.com/Saganaki22
 
 Really appreciate you all. We are doing this to fight censorship.
+
+## What's new in 2.5.2: insurance and clearer diagnostics
+
+2.5.2 changes nothing you should be able to see on today's X. It closes ways the script could silently stop working if X changes how it delivers data, and it makes two kinds of silent miss visible in the console. Everything that worked in 2.5.1 works the same way.
+
+- **A sixth interception layer: `XMLHttpRequest.response`.** X issues its API calls over `XMLHttpRequest`. A call made with `responseType: 'json'` is parsed by the browser itself, so it reaches neither `JSON.parse` nor `Response.json`. That path is now hooked, and a new `xhr` gate counter shows whether a build uses it.
+- **`Map` and `Set` values are walked.** Both walkers treated them as empty, because they have no enumerable keys. A flag or a post held inside one is now found.
+- **The `__INITIAL_STATE__` accessor is put back if page code replaces it.** It is configurable, so page code could overwrite it and the first hook would go dead without a sign. The indicator's watcher now restores it and patches whatever the replacement holds. A replacement that cannot be read or replaced is reported once.
+- **A node budget on every walk.** A full patch is cut off after 200,000 objects, and the media-only sweep after its 50,000, instead of running without limit. A cut is counted in a new `walks over budget` console line rather than passing as a complete patch.
+- **Related-key names are kept across loads.** The candidate names the scanner finds are stored in `localStorage`, the newest 200, so a renamed flag can be reviewed long after the load that first showed it. Only key names are stored, never the values.
+
+The simulated-browser suite grew from 82 to **91 tests**, all passing. The maintainer checked this build on the live site before release and confirmed that it works; no counters from that session were recorded. See [the test report](TEST-RESULTS.md) for what the new tests cover and the limits of that check.
 
 ## What's new in 2.5.1: quoted posts that X withholds
 
@@ -101,13 +113,14 @@ Because none of this is documented, every X build can change the picture, and fi
 
 ---
 
-AgebypassX v2.5.1 uses a **multi-layer state interception system** covering:
+AgebypassX v2.5.2 uses a **multi-layer state interception system** covering:
 
 - `window.__INITIAL_STATE__`
 - `Object.assign`
 - `JSON.parse`
 - `Response.prototype.json`
 - TanStack page-hydration references (`window.$R.tsr`)
+- `XMLHttpRequest` responses that the browser parsed itself (`responseType: 'json'`)
 
 On every one of those paths it applies two kinds of patches: the legacy **feature-flag** writes described below, and the **per-content media** writes that do most of the work on the current build.
 
@@ -149,7 +162,7 @@ The script:
 - Does **not** contain telemetry or tracking.
 - Does **not** directly modify your X/Twitter account.
 - Does **not** modify authentication cookies.
-- Stores only the indicator visibility preference locally using `localStorage`.
+- Stores three things in `localStorage`: the indicator visibility preference, the quoted-post resolver's non-secret request shapes and trimmed post data, and (since 2.5.2) the names of candidate related keys. Nothing else is stored, and no authorisation header or cookie ever is.
 
 Everything happens inside the browser through the userscript.
 
@@ -221,13 +234,13 @@ GraphQL-style feature entries:
 }
 ```
 
-The patcher searches relevant state objects with an iterative depth-first walk and a per-patch `WeakSet`. Deep state does not consume the JavaScript call stack, and circular references are visited only once per patch. There is no arbitrary nesting-depth cutoff on a full patch.
+The patcher searches relevant state objects with an iterative depth-first walk and a per-patch `WeakSet`. Deep state does not consume the JavaScript call stack, and circular references are visited only once per patch. There is no nesting-depth cutoff on a full patch; a walk is bounded by a node budget instead (see Performance).
 
 > **On the current X build (December 2026), five of these six flags are no longer observed at all**: only `sensitive_media_settings_enabled` still appears. They remain in the script for older builds and experiments, but the per-content patching below is what actually unlocks media today.
 
 ### Per-Content Media Patching
 
-X's current build labels individual posts instead of relying on those switches. AgebypassX 2.5.1 patches that data directly.
+X's current build labels individual posts instead of relying on those switches. AgebypassX 2.5.2 patches that data directly.
 
 The age-verification gate (the **Show** button):
 
@@ -272,7 +285,7 @@ or occasionally:
 1
 ```
 
-AgebypassX v2.5.1 preserves the original representation when applying the desired boolean state.
+AgebypassX v2.5.2 preserves the original representation when applying the desired boolean state.
 
 Examples:
 
@@ -386,6 +399,12 @@ If reading an existing `__INITIAL_STATE__` property itself throws, AgebypassX **
 
 Instead, Hook 1 is left untouched and the remaining interception layers continue operating.
 
+### Replaced Accessor
+
+The installed accessor is configurable, so page code can still replace or delete it with `Object.defineProperty` or `delete`. A plain assignment cannot: it goes through the setter.
+
+Since 2.5.2 the indicator's watcher re-checks the property on each of its infrequent callbacks. If the accessor is gone, the current value is taken as the state, patched as above, and the accessor put back. A replacement whose value cannot be read is left alone; one that can never be replaced ends the re-check for that page load. Both are reported once in the console, as `State re-capture failed` or `State accessor re-install failed`.
+
 ---
 
 ### 2. `Object.assign`
@@ -465,7 +484,7 @@ The current structural pre-scan depth is:
 
 A full patch only occurs when potentially relevant state is detected, including GraphQL entries whose known flag name appears in `feature` and whose value appears in `enabled`. Prototype names such as `constructor` and `toString` do not count as known flags.
 
-The depth-five limit applies only to the structural pre-scan. A response whose only relevant marker lies deeper than that can still be skipped. Once a gate matches, the full patch has no depth cutoff.
+The depth-five limit applies only to the structural pre-scan. A response whose only relevant marker lies deeper than that can still be skipped. Once a gate matches, the full patch has no depth cutoff. The same pre-scan gates `XMLHttpRequest` responses (layer 6).
 
 ---
 
@@ -481,13 +500,21 @@ window.$R.tsr
 
 and patches media fields in those results before the router or the stream reads them. On the December 2026 X build this path is not exercised, but the support is kept for builds that use it.
 
+### 6. `XMLHttpRequest.response`
+
+X issues its GraphQL calls over `XMLHttpRequest`. A call made with `responseType: 'json'` is parsed by the browser itself: the object reaches neither the page's `JSON.parse` nor `Response.json`.
+
+AgebypassX therefore hooks the `response` getter of `XMLHttpRequest.prototype`. An object read through it is gated exactly as in layer 4: the depth-five structural pre-scan, then a full patch or a media-only sweep for X API URLs. Text responses pass through untouched.
+
+On the December 2026 X build every payload arrived through `JSON.parse`, so this layer is not exercised there. Its `xhr` gate counter shows whether a build uses it.
+
 ---
 
 ## Performance
 
 AgebypassX is designed to avoid blindly scanning everything X creates.
 
-Version 2.5.1 retains the iterative traversal introduced in 2.4.1; no real-world speed improvement has been measured. Hook counters show how often patching is attempted, not how much CPU time it takes.
+Version 2.5.2 retains the iterative traversal introduced in 2.4.1. Its walkers also go inside `Map` and `Set` values, which have no enumerable keys of their own and were previously treated as empty. No real-world speed improvement has been measured. Hook counters show how often patching is attempted, not how much CPU time it takes.
 
 ### Raw JSON Gate
 
@@ -502,7 +529,18 @@ If none are present, no full patch is performed.
 
 ### Fetch Response Gate
 
-Objects returned through `Response.json()` use a depth-limited structural scan before the full patcher runs.
+Objects returned through `Response.json()` or `XMLHttpRequest.response` use a depth-limited structural scan before the full patcher runs.
+
+### Node Budgets
+
+Every walk is bounded by a number of objects visited, one node per object:
+
+```text
+200,000   full patch
+ 50,000   media-only sweep
+```
+
+A payload past its budget is left partly unpatched rather than allowed to hold the main thread. The cut is counted, per walk, in the console line `walks over budget`, and does not turn the indicator red. If `full` climbs during normal browsing, some content is being left unpatched and the budget should be raised.
 
 ### Event-Driven Architecture
 
@@ -643,6 +681,7 @@ The console adds:
 
 ```text
 Gate-hit counters
+Walks cut off at the node budget
 Feature flags found / changed / failed
 Birthdate statistics
 Media warnings removed
@@ -677,6 +716,7 @@ state
 assign
 parse
 json
+xhr
 ```
 
 These correspond to:
@@ -686,6 +726,7 @@ __INITIAL_STATE__
 Object.assign
 JSON.parse
 Response.json
+XMLHttpRequest.response
 ```
 
 This helps identify which interception paths are actually being used by the current X frontend.
@@ -823,10 +864,12 @@ interstitial
 
 Potential matches are logged once per session.
 
+Since 2.5.2 their names are also kept across loads in `localStorage['nox-related-keys-v1']`, the newest 200, so a renamed flag can be reviewed long after the load that first showed it. Only key names are stored, never the value samples the console prints.
+
 These keys are displayed as:
 
 ```text
-related keys seen near known structures (NOT verified flags)
+related keys (kept across loads; NOT verified flags)
 ```
 
 ### Limitation
@@ -848,7 +891,7 @@ Click the status dot and open DevTools Console.
 You may see something similar to:
 
 ```text
-[Nox] diagnostics v2.5.1
+[Nox] diagnostics v2.5.2
 
 status: ACTIVE | total errors: 0
 
@@ -857,7 +900,14 @@ gate hits:
     state: 1,
     assign: 4,
     parse: 2,
-    json: 7
+    json: 7,
+    xhr: 0
+}
+
+walks over budget:
+{
+    media: 0,
+    full: 0
 }
 
 flags found:
@@ -940,7 +990,7 @@ the page DOM may not yet exist when execution begins.
 
 Hooks install immediately. The indicator waits for `document.body`, mounts the dot inside the body, and places its stylesheet in the head when available.
 
-A `MutationObserver` watches direct children of the document, root, head and body. It restores a removed dot or stylesheet and reattaches to replacement containers during page updates. It does not observe every descendant mutation in the timeline, and no polling timer is required.
+A `MutationObserver` watches direct children of the document, root, head and body. It restores a removed dot or stylesheet and reattaches to replacement containers during page updates. It does not observe every descendant mutation in the timeline, and no polling timer is required. The same callback re-checks the `__INITIAL_STATE__` accessor and puts it back if page code replaced it.
 
 ---
 
@@ -978,7 +1028,7 @@ Search for:
 [Nox]
 ```
 
-You should normally see a `[Nox] v2.5.1 loaded` line, followed by a `[Nox] ready` line that points you to the dot for diagnostics. While the quoted-post resolver is on, the second line also ends with `experimental quotes: on`.
+You should normally see a `[Nox] v2.5.2 loaded` line, followed by a `[Nox] ready` line that points you to the dot for diagnostics. While the quoted-post resolver is on, the second line also ends with `experimental quotes: on`.
 
 If there are no AgebypassX messages at all, the userscript may not be executing.
 
@@ -999,6 +1049,10 @@ Possible console messages include:
 [Nox] Object.assign patch failed
 [Nox] JSON.parse patch failed
 [Nox] Response.json hook failed
+[Nox] XMLHttpRequest.response patch failed
+[Nox] XMLHttpRequest hook failed
+[Nox] State re-capture failed
+[Nox] State accessor re-install failed
 [Nox] walk failed
 ```
 
@@ -1024,7 +1078,10 @@ flags changed
 flag process/write failures
 birthdate
 gate hits
+walks over budget
 ```
+
+Two of these explain a partial miss directly. A rising `full` under `walks over budget` means some content in large payloads is being left unpatched. And if `xhr` under `gate hits` climbs while `parse` falls, X has moved its API calls to `responseType: 'json'`; the sixth layer covers those, and the media counters should keep moving.
 
 X may have:
 
@@ -1080,6 +1137,8 @@ Coverage includes 20,000-level state, cycles, shared references, typed flag and 
 
 Version 2.5.1 (82 tests) adds the quoted-post resolver: learning both requests through `XMLHttpRequest` and `fetch`, replaying with only the id swapped, the `TweetDetail` fallback, the `429` stop, the no-relaunch guard, cross-reload caching, the race where an article is in the DOM before its card is painted, the rebuild on in-app navigation, tombstone shapes, and the "unavailable, not failed" distinction. The card itself is covered for header links, the stretched post link, entity links located by code point, the verified badge, the X-style player (controls, settings menus with this video's own qualities, the attribution overlay and its hover states), and the GIF overlay.
 
+Version 2.5.2 (91 tests) adds coverage for the sixth layer (an object the browser parsed, a text response, and the media-only sweep for X API URLs only), `Map` and `Set` values, both node budgets, the `__INITIAL_STATE__` accessor being replaced, deleted, unreadable and non-configurable, and related-key names kept across loads when storage is blocked.
+
 These tests do not establish live X compatibility, visual rendering, userscript-manager injection behavior or any performance improvement on a real timeline. The userscript itself has no npm/runtime dependency; jsdom is used only for development tests.
 
 ---
@@ -1095,7 +1154,7 @@ Open DevTools and filter for:
 ### Script Startup
 
 ```text
-[Nox] v2.5.1 loaded
+[Nox] v2.5.2 loaded
 ```
 
 The userscript has started executing. A `[Nox] ready` line follows once hook installation code has completed; while the quoted-post resolver is on it ends with `experimental quotes: on`.
@@ -1175,9 +1234,18 @@ If X changes its frontend architecture or feature configuration, reports contain
 # Version History
 
 <details>
-<summary>Expand version history (v2.5.1–v1.0)</summary>
+<summary>Expand version history (v2.5.2–v1.0)</summary>
 
-## v2.5.1: current release
+## v2.5.2: current release
+
+- Add a sixth interception layer, `XMLHttpRequest.response`, for API responses the browser parsed itself (`responseType: 'json'`), gated like `Response.json`. New `xhr` gate counter.
+- Walk inside `Map` and `Set` values in both the patcher and the structural pre-scan.
+- Put the `__INITIAL_STATE__` accessor back when page code replaces or deletes it, patching what the replacement holds.
+- Bound every walk by a node budget: 200,000 objects for a full patch, 50,000 for the media-only sweep. Cuts are counted in a new `walks over budget` console line.
+- Keep related-key names across loads in `localStorage` (the newest 200; names only).
+- Simulated-browser suite grew from 82 to 91 tests.
+
+## v2.5.1
 
 - Resolve quoted posts that X withholds from timelines: learn the page's own `TweetResultByRestId` / `TweetDetail` requests from its `XMLHttpRequest` traffic, replay them per quote with only the id swapped, patch the result, and render an X-matching card in place of "This post is unavailable." Falls back from the first query to the second, which tells a withheld post apart from a deleted one.
 - Cards match X: header with profile links (avatar, name, handle) and a stretched link to the post; verified badge; `#hashtags`, `@mentions` and URLs as real links; X-style video player (seek, time, mute with volume, settings with playback speed / per-video quality / download, picture-in-picture, fullscreen, original-poster overlay); X-style GIF overlay with play/pause and the original poster.

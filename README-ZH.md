@@ -1,8 +1,8 @@
-# 🛡️ AgebypassX v2.5.1
+# 🛡️ AgebypassX v2.5.2
 
 [English](README.md) | **简体中文**
 
-*最后更新：2026 年 12 月 2 日*
+*最后更新：2026 年 12 月 7 日*
 
 一个轻量级的 Tampermonkey 用户脚本，直接在浏览器中修改 X/Twitter 客户端的年龄与敏感媒体状态。
 
@@ -15,6 +15,18 @@
 - **加密货币：** 收款地址列在 GitHub 账户主页上： https://github.com/Saganaki22
 
 衷心感谢大家。我们做这一切，是为了对抗审查。
+
+## 2.5.2 更新内容：保险与更清晰的诊断
+
+2.5.2 不会改变你在当前的 X 上能看到的任何东西。它堵上了"X 一旦改变数据投递方式，脚本就可能悄无声息地失效"的几种可能，并让两类静默的遗漏在控制台里可见。2.5.1 中能用的功能，工作方式完全不变。
+
+- **第六个拦截层：`XMLHttpRequest.response`。** X 通过 `XMLHttpRequest` 发出 API 请求。以 `responseType: 'json'` 发出的请求由浏览器自行解析，既不经过 `JSON.parse`，也不经过 `Response.json`。这条路径现在已被钩住，新增的 `xhr` 门控计数器会显示某个版本是否用到了它。
+- **遍历 `Map` 与 `Set` 的值。** 两个遍历器此前都把它们当作空对象，因为它们没有可枚举的键。现在，存放在其中的开关或帖子也能被找到。
+- **`__INITIAL_STATE__` 访问器被页面代码替换后会被装回。** 该访问器是可配置的，因此页面代码可以覆盖它，而第一个钩子会悄无声息地失效。现在指示器的监视器会把它装回，并修补替换者所持有的内容。无法读取或无法替换的替换，会被报告一次。
+- **每次遍历都有节点预算。** 完整修补在 200,000 个对象后截断，仅媒体清扫在 50,000 个后截断，不再无限制地运行。截断会计入新增的 `walks over budget` 控制台行，而不是被当作一次完整的修补。
+- **相关键的名称跨加载保留。** 扫描器找到的候选名称会存入 `localStorage`（最新的 200 个），这样被重命名的开关在首次出现的那次加载之后很久也能被复查。只存储键名，从不存储值。
+
+模拟浏览器测试集从 82 个增加到 **91 个**，全部通过。维护者在发布前于真机上检查了这一版本并确认其工作正常；该次会话没有记录任何计数器。新测试覆盖了什么、这项检查的局限，见[测试报告](TEST-RESULTS.md)。
 
 ## 2.5.1 更新内容：X 在时间线中扣留的引用帖
 
@@ -63,7 +75,7 @@ AgebypassX 的其他一切都是被动的：只修改 X 已经发来的数据，
 
 ### 无需点击 View，媒体直接打开
 
-X 现在不再依赖旧版本所针对的功能开关，而是对单条帖子进行标记。AgebypassX 2.5.1 会在前端渲染之前修补这些按帖子划分的数据：
+X 现在不再依赖旧版本所针对的功能开关，而是对单条帖子进行标记。AgebypassX 2.5.0 会在前端渲染之前修补这些按帖子划分的数据：
 
 - 只要响应中已包含可用的 X 媒体，就移除**年龄验证插屏**（`blurred_image_interstitial`，即带有 **Show** 按钮的"Age-restricted adult content"拦截页）。
 - 通过把账户偏好 `display_sensitive_media` 设为 true、把帖子的 `legacy.possibly_sensitive` 设为 false，来清除**敏感内容模糊遮罩**（即带有 **View** 按钮的"The following media includes potentially sensitive content"提示）。
@@ -101,13 +113,14 @@ X 现在不再依赖旧版本所针对的功能开关，而是对单条帖子进
 
 ---
 
-AgebypassX v2.5.1 使用一套**多层状态拦截系统**，覆盖：
+AgebypassX v2.5.2 使用一套**多层状态拦截系统**，覆盖：
 
 - `window.__INITIAL_STATE__`
 - `Object.assign`
 - `JSON.parse`
 - `Response.prototype.json`
 - TanStack 页面水合引用（`window.$R.tsr`）
+- 浏览器自行解析的 `XMLHttpRequest` 响应（`responseType: 'json'`）
 
 在上述每一条路径上，它都会应用两类修补：下文所述的旧版**功能开关**写入，以及在当前版本中承担主要工作的**按内容媒体**写入。
 
@@ -149,7 +162,7 @@ AgebypassX 被设计为完全在本地运行。
 - **不**包含遥测或追踪。
 - **不会**直接修改你的 X/Twitter 账户。
 - **不会**修改身份验证 Cookie。
-- 仅使用 `localStorage` 在本地保存指示器的显示偏好。
+- 在 `localStorage` 中保存三样东西：指示器的显示偏好、引用帖解析器的非机密请求形态与裁剪后的帖子数据，以及（自 2.5.2 起）候选相关键的名称。除此之外不保存任何内容，授权标头和 Cookie 从不写入。
 
 一切都通过用户脚本在浏览器内部完成。
 
@@ -221,13 +234,13 @@ GraphQL 风格的功能条目：
 }
 ```
 
-修补器使用迭代式深度优先遍历和按次修补的 `WeakSet` 来搜索相关状态对象。深层状态不会消耗 JavaScript 调用栈，循环引用在每次修补中只会被访问一次。完整修补没有任意的嵌套深度上限。
+修补器使用迭代式深度优先遍历和按次修补的 `WeakSet` 来搜索相关状态对象。深层状态不会消耗 JavaScript 调用栈，循环引用在每次修补中只会被访问一次。完整修补没有嵌套深度上限；每次遍历改由节点预算约束（见性能）。
 
 > **在 X 当前版本（2026 年 12 月）上，这六个开关中有五个已完全不再出现**：只有 `sensitive_media_settings_enabled` 仍然可见。它们被保留在脚本中以兼容旧版本和实验组，但真正在当下解锁媒体的，是下文的按内容修补。
 
 ### 按内容修补媒体
 
-X 当前版本不再依赖那些开关，而是对单条帖子进行标记。AgebypassX 2.5.1 直接修补这些数据。
+X 当前版本不再依赖那些开关，而是对单条帖子进行标记。AgebypassX 2.5.2 直接修补这些数据。
 
 年龄验证拦截页（**Show** 按钮）：
 
@@ -272,7 +285,7 @@ true
 1
 ```
 
-AgebypassX v2.5.1 在应用期望的布尔状态时，会保持原有表示形式不变。
+AgebypassX v2.5.2 在应用期望的布尔状态时，会保持原有表示形式不变。
 
 示例：
 
@@ -386,6 +399,12 @@ window.__INITIAL_STATE__
 
 相反，钩子 1 保持原样，其余拦截层继续工作。
 
+### 被替换的访问器
+
+已安装的访问器是可配置的，因此页面代码仍然可以用 `Object.defineProperty` 或 `delete` 来替换或删除它。普通赋值做不到：它会经过 setter。
+
+自 2.5.2 起，指示器的监视器会在它每次不频繁的回调中重新检查该属性。如果访问器不见了，就把当前值当作状态，按上面的方式修补，并把访问器装回。值无法读取的替换会被原样保留；永远无法被替换的属性会结束本次页面加载中的重新检查。两者都只在控制台中报告一次，分别是 `State re-capture failed` 或 `State accessor re-install failed`。
+
 ---
 
 ### 2. `Object.assign`
@@ -465,7 +484,7 @@ Response.prototype.json
 
 只有在检测到可能相关的状态时才会进行完整修补，包括 `feature` 中出现已知开关名称、且 `enabled` 中出现其值的 GraphQL 条目。`constructor` 和 `toString` 等原型名称不会被当作已知开关。
 
-深度五的限制仅适用于结构预扫描。若某响应唯一的相关标记位于更深处，它仍可能被跳过。一旦门控匹配，完整修补没有深度上限。
+深度五的限制仅适用于结构预扫描。若某响应唯一的相关标记位于更深处，它仍可能被跳过。一旦门控匹配，完整修补没有深度上限。同一套预扫描也用于 `XMLHttpRequest` 响应（第 6 层）。
 
 ---
 
@@ -481,13 +500,21 @@ window.$R.tsr
 
 并在路由器或数据流读到结果之前修补其中的媒体字段。在 2026 年 12 月的 X 版本上，这条路径并未被使用，但为了兼容使用它的版本，脚本保留了此支持。
 
+### 6. `XMLHttpRequest.response`
+
+X 通过 `XMLHttpRequest` 发出 GraphQL 请求。以 `responseType: 'json'` 发出的请求由浏览器自行解析：得到的对象既不经过页面的 `JSON.parse`，也不经过 `Response.json`。
+
+因此 AgebypassX 钩住了 `XMLHttpRequest.prototype` 上的 `response` getter。通过它读到的对象，其门控方式与第 4 层完全相同：先做深度为五的结构预扫描，然后进行完整修补，或对 X API 的 URL 做仅媒体清扫。文本响应原样放行。
+
+在 2026 年 12 月的 X 版本上，每个载荷都经由 `JSON.parse` 到达，因此这一层在该版本上并未被使用。它的 `xhr` 门控计数器会显示某个版本是否用到了它。
+
 ---
 
 ## 性能
 
 AgebypassX 的设计目标是避免盲目扫描 X 创建的一切。
 
-2.5.1 版本保留了 2.4.1 引入的迭代式遍历；尚未测量到真实环境下的速度提升。钩子计数器显示的是修补被尝试的次数，而不是它消耗了多少 CPU 时间。
+2.5.2 版本保留了 2.4.1 引入的迭代式遍历。它的遍历器还会进入 `Map` 与 `Set` 的值：它们没有可枚举的键，此前被当作空对象。尚未测量到真实环境下的速度提升。钩子计数器显示的是修补被尝试的次数，而不是它消耗了多少 CPU 时间。
 
 ### 原始 JSON 门控
 
@@ -502,7 +529,18 @@ AgebypassX 的设计目标是避免盲目扫描 X 创建的一切。
 
 ### Fetch 响应门控
 
-通过 `Response.json()` 返回的对象，会在完整修补器运行之前先进行一次深度受限的结构扫描。
+通过 `Response.json()` 或 `XMLHttpRequest.response` 返回的对象，会在完整修补器运行之前先进行一次深度受限的结构扫描。
+
+### 节点预算
+
+每次遍历都受访问对象数量的约束，每个对象计为一个节点：
+
+```text
+200,000   完整修补
+ 50,000   仅媒体清扫
+```
+
+超出预算的载荷会被保留为部分未修补的状态，而不是让它占住主线程。截断按次计入控制台行 `walks over budget`，并且不会让指示器变红。如果在正常浏览时 `full` 持续上升，说明有内容被留在未修补状态，应当调高预算。
 
 ### 事件驱动架构
 
@@ -641,6 +679,7 @@ AgebypassX 会在右上角显示一个小的状态指示器。
 
 ```text
 门控命中计数器
+超出节点预算而截断的遍历
 功能开关 发现 / 修改 / 失败
 生日统计
 已移除的媒体警告
@@ -675,6 +714,7 @@ state
 assign
 parse
 json
+xhr
 ```
 
 它们分别对应：
@@ -684,6 +724,7 @@ __INITIAL_STATE__
 Object.assign
 JSON.parse
 Response.json
+XMLHttpRequest.response
 ```
 
 这有助于识别当前的 X 前端实际在使用哪些拦截路径。
@@ -821,10 +862,12 @@ interstitial
 
 潜在的匹配项每次会话只记录一次。
 
+自 2.5.2 起，它们的名称还会跨加载保存在 `localStorage['nox-related-keys-v1']` 中（最新的 200 个），这样被重命名的开关在首次出现的那次加载之后很久也能被复查。只存储键名，从不存储控制台打印的值样本。
+
 这些键会显示为：
 
 ```text
-related keys seen near known structures (NOT verified flags)
+related keys (kept across loads; NOT verified flags)
 ```
 
 ### 局限性
@@ -846,7 +889,7 @@ related keys seen near known structures (NOT verified flags)
 你可能会看到类似如下的内容：
 
 ```text
-[Nox] diagnostics v2.5.1
+[Nox] diagnostics v2.5.2
 
 status: ACTIVE | total errors: 0
 
@@ -855,7 +898,14 @@ gate hits:
     state: 1,
     assign: 4,
     parse: 2,
-    json: 7
+    json: 7,
+    xhr: 0
+}
+
+walks over budget:
+{
+    media: 0,
+    full: 0
 }
 
 flags found:
@@ -938,7 +988,7 @@ document-start
 
 钩子会立即安装。指示器会等待 `document.body`，把指示点挂载到 body 内部，并在 head 可用时把样式表放入其中。
 
-一个 `MutationObserver` 会监视 document、root、head 和 body 的直接子节点。它会在页面更新过程中恢复被移除的指示点或样式表，并重新挂载到被替换的容器上。它不会观察时间线中的每一个后代节点变化，也不需要轮询定时器。
+一个 `MutationObserver` 会监视 document、root、head 和 body 的直接子节点。它会在页面更新过程中恢复被移除的指示点或样式表，并重新挂载到被替换的容器上。它不会观察时间线中的每一个后代节点变化，也不需要轮询定时器。同一次回调还会重新检查 `__INITIAL_STATE__` 访问器，并在页面代码替换了它时将其装回。
 
 ---
 
@@ -976,7 +1026,7 @@ F12 → Console
 [Nox]
 ```
 
-你通常应先看到一行 `[Nox] v2.5.1 loaded`，随后是一行指向指示点以查看诊断的 `[Nox] ready`。在引用帖解析器开启时，第二行末尾还带有 `experimental quotes: on`。
+你通常应先看到一行 `[Nox] v2.5.2 loaded`，随后是一行指向指示点以查看诊断的 `[Nox] ready`。在引用帖解析器开启时，第二行末尾还带有 `experimental quotes: on`。
 
 如果完全没有 AgebypassX 的消息，说明用户脚本可能没有执行。
 
@@ -997,6 +1047,10 @@ F12 → Console
 [Nox] Object.assign patch failed
 [Nox] JSON.parse patch failed
 [Nox] Response.json hook failed
+[Nox] XMLHttpRequest.response patch failed
+[Nox] XMLHttpRequest hook failed
+[Nox] State re-capture failed
+[Nox] State accessor re-install failed
 [Nox] walk failed
 ```
 
@@ -1022,7 +1076,10 @@ flags changed
 flag process/write failures
 birthdate
 gate hits
+walks over budget
 ```
+
+其中两项能直接解释"部分失效"。`walks over budget` 下的 `full` 上升，意味着大载荷中的部分内容被留在未修补状态。而如果 `gate hits` 下的 `xhr` 上升、同时 `parse` 下降，说明 X 已把 API 请求改为 `responseType: 'json'`；第六层会覆盖这些请求，媒体计数器应当继续变化。
 
 X 可能已经：
 
@@ -1078,6 +1135,8 @@ npm test
 
 2.5.1 版本（82 个测试）加入了引用帖解析器：通过 `XMLHttpRequest` 与 `fetch` 学习两个请求、只替换 ID 重放、`TweetDetail` 回退、`429` 停止、不重复请求保护、跨刷新缓存、文章已在 DOM 中而卡片尚未绘制的竞态、应用内导航后的重建、墓碑形态，以及"不可用而非失败"的区分。卡片本身覆盖了头部链接、拉伸的帖子链接、按码位定位的实体链接、认证徽章、X 风格播放器（控件、含该视频自身画质的设置菜单、原创作者浮层及其悬停状态）以及 GIF 浮层。
 
+2.5.2 版本（91 个测试）新增了以下覆盖：第六层（浏览器已解析的对象、文本响应，以及仅对 X API URL 生效的仅媒体清扫）、`Map` 与 `Set` 的值、两种节点预算、`__INITIAL_STATE__` 访问器被替换、删除、无法读取和不可配置的情况，以及存储被阻止时相关键名称仍跨加载保留。
+
 这些测试无法证明与真实 X 的兼容性、视觉渲染、用户脚本管理器的注入行为，也无法证明在真实时间线上的任何性能提升。用户脚本本身没有任何 npm/运行时依赖；jsdom 仅用于开发测试。
 
 ---
@@ -1093,7 +1152,7 @@ npm test
 ### 脚本启动
 
 ```text
-[Nox] v2.5.1 loaded
+[Nox] v2.5.2 loaded
 ```
 
 用户脚本已开始执行。钩子安装代码执行完毕后会跟一行 `[Nox] ready`；在引用帖解析器开启时，它末尾带有 `experimental quotes: on`。
@@ -1173,9 +1232,18 @@ https://github.com/Saganaki22/AgebypassX
 # 版本历史
 
 <details>
-<summary>展开版本历史（v2.5.1–v1.0）</summary>
+<summary>展开版本历史（v2.5.2–v1.0）</summary>
 
-## v2.5.1：当前正式版
+## v2.5.2：当前正式版
+
+- 新增第六个拦截层：`XMLHttpRequest.response`，用于浏览器自行解析（`responseType: 'json'`）的 API 响应，门控方式与 `Response.json` 相同。新增 `xhr` 门控计数器。
+- 修补器与结构预扫描都会遍历 `Map` 与 `Set` 的值。
+- 当页面代码替换或删除 `__INITIAL_STATE__` 访问器时将其装回，并修补替换者所持有的内容。
+- 每次遍历都受节点预算约束（完整修补 200,000 个对象，仅媒体清扫 50,000 个），截断计入新增的 `walks over budget` 控制台行。
+- 相关键的名称跨加载保存在 `localStorage` 中（最新的 200 个；只存名称）。
+- 模拟浏览器测试集从 82 个增加到 91 个。
+
+## v2.5.1
 
 - 解析 X 在时间线中扣留的引用帖：从页面的 `XMLHttpRequest` 流量学习它自己的 `TweetResultByRestId` / `TweetDetail` 请求，逐条引用重放并只替换 ID，修补结果，在"This post is unavailable."的位置渲染一张与 X 一致的卡片。从第一个查询回退到第二个，从而把被扣留的帖子和已删除的区分开。
 - 卡片与 X 一致：带主页链接（头像、名字、handle）的头部和一个拉伸开帖链接；认证徽章；`#话题`、`@提及` 和 URL 为真实链接；X 风格视频播放器（进度、时间、静音与音量、含播放速度 / 单视频画质 / 下载的设置、画中画、全屏、原创作者浮层）；带播放/暂停与原创作者的 X 风格 GIF 浮层。

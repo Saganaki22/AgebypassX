@@ -99,7 +99,7 @@ body:
     id: diagnostics
     attributes:
       label: Diagnostics
-      description: "Click the status dot to print the full diagnostics to the console, then paste them here: gate hits, flags found, flags changed, flag process/write failures, birthdate, related keys, and any `[Nox]` errors."
+      description: "Click the status dot to print the full diagnostics to the console, then paste them here: gate hits, walks over budget, flags found, flags changed, flag process/write failures, birthdate, related keys, and any `[Nox]` errors."
       render: text
     validations:
       required: true

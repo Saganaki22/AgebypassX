@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AgebypassX
 // @namespace    https://github.com/Saganaki22/AgebypassX
-// @version      2.5.1
+// @version      2.5.2
 // @description  Age/sensitive-media bypass for X.com via initial-state and JSON feature-switch patching (Alt+. toggles the dot indicator; click it for diagnostics)
 // @author       Saganaki22
 // @license      MIT
@@ -22,7 +22,7 @@
 
     // GM_info stays available under @grant none in Tampermonkey and
     // Violentmonkey; the typeof guard covers managers where it isn't.
-    let VERSION = '2.5.1';
+    let VERSION = '2.5.2';
     try {
         if (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) {
             VERSION = GM_info.script.version;
@@ -51,9 +51,9 @@
     // Spoofed birthdate (any 18+ date is functionally equivalent)
     const BIRTHDATE = { year: 1990, month: 1, day: 1 };
 
-    // Structural pre-scan depth for Response.json payloads. Deliberately
-    // generous: a false negative here silently skips patching, while a
-    // false positive only costs one walk.
+    // Structural pre-scan depth for Response.json and XMLHttpRequest
+    // payloads. Deliberately generous: a false negative here silently
+    // skips patching, while a false positive only costs one walk.
     const JSON_SCAN_DEPTH = 5;
     const MEDIA_WARNING_RE = /sensitive_media_warning|blurred_image_interstitial/;
     // Keys behind X's one-click "View" blur. display_sensitive_media is the
@@ -66,7 +66,16 @@
     const MAX_RESPONSE_TEXT_LENGTH = 4 * 1024 * 1024;
 
     const MAX_ERROR_LOG = 20;
-    const MAX_UNKNOWN_LOG = 50;
+    // Candidate related keys kept for review, across loads. The newest are
+    // kept when the list is full, so a later rename always gets in.
+    const MAX_RELATED_KEYS = 200;
+    const RELATED_KEYS_LS = 'nox-related-keys-v1';
+
+    // Node budgets for one walk, one node per object visited. A payload past
+    // its budget is left partly unpatched rather than allowed to hold the
+    // main thread; the cut is counted (stats.overBudget) so it shows in
+    // diagnostics instead of passing as a complete patch.
+    const MAX_WALK_NODES = { media: 50000, full: 200000 };
 
     // -----------------------------------------------------------------------
     // Status model — separates current health (recoverable) from
@@ -92,13 +101,14 @@
         // Experimental quote resolution. omittedQuotes counts withheld quotes
         // seen in payloads; fetched/rendered/failed count resolutions.
         experimental: { omittedQuotes: 0, fetched: 0, rendered: 0, failed: 0, gone: 0, templateSeen: false, templateDetailSeen: false, stopped: false, lastError: null, detailFallbacks: 0 },
-        gateHits:    { state: 0, assign: 0, parse: 0, json: 0 },
+        gateHits:    { state: 0, assign: 0, parse: 0, json: 0, xhr: 0 },
+        overBudget:  { media: 0, full: 0 },   // walks cut off at MAX_WALK_NODES
         found:       zeroFlagCounts(),  // per flag: times encountered (pre-seeded so zeros are visible)
         changed:     zeroFlagCounts(),  // per flag: value actually moved AND read back correct
         writeFailed: zeroFlagCounts(),  // per flag: couldn't be processed/written (throw on access,
                                         // write threw, or read-back mismatch)
         birthdate:   { seen: 0, changed: 0, failed: 0 },
-        unknown:     [],                // candidate related keys — NOT verified flags
+        unknown:     [],                // candidate related keys — NOT verified flags; kept across loads
         errors:      []                 // ring buffer of recent {where, message}
     };
 
@@ -149,6 +159,16 @@
         // left. A WeakSet alone could miss flags on a later, shorter route.
         if (seen.has(obj) && seen.get(obj) >= depth) return false;
         seen.set(obj, depth);
+
+        // A Map or Set has no enumerable keys: its values are its children.
+        if (obj instanceof Map || obj instanceof Set) {
+            try {
+                for (const v of obj.values()) {
+                    if (v && typeof v === 'object' && objectMayContainFlags(v, depth - 1, seen)) return true;
+                }
+            } catch (e) { return false; }
+            return false;
+        }
 
         let keys;
         try { keys = Object.keys(obj); } catch (e) { return false; }
@@ -528,6 +548,7 @@
         });
 
         console.log('gate hits:', stats.gateHits);
+        console.log('walks over budget:', stats.overBudget);
 
         console.log('flags found:', stats.found);
         console.log('flags changed:', stats.changed);
@@ -558,7 +579,7 @@
             '  found=0                         : not encountered (rename/removal/experiment/region)');
 
         if (stats.unknown.length) {
-            console.info('related keys seen near known structures (NOT verified flags):', stats.unknown);
+            console.info('related keys (kept across loads; NOT verified flags):', stats.unknown);
         }
         if (stats.errors.length) {
             console.warn('recent errors:', stats.errors);
@@ -599,6 +620,11 @@
         applyIndicatorVisibility();
     }
 
+    // Set by Hook 1 once its accessor is installed, and declared here
+    // because the watcher below runs before Hook 1's code does: it is what
+    // lets the watcher put the accessor back if page code replaces it.
+    let recheckStateHook = function() {};
+
     (function watchIndicator() {
         let watchedRoot, watchedHead, watchedBody;
         const observer = new MutationObserver(syncIndicator);
@@ -619,6 +645,8 @@
                 watchedHead = head;
                 watchedBody = body;
             }
+            // One descriptor lookup on each of these infrequent callbacks.
+            recheckStateHook();
             mountIndicator();
         }
 
@@ -722,7 +750,35 @@
     // flags adjacent to known structures — it is NOT a complete rename
     // detector.
     const HINT_RE = /(^|[^a-z])(age|birth|minor|sensitive|blur|restrict|verif|interstitial)([^a-z]|$)/i;
-    const seenHints = new Set();
+    const seenHints = new Set();   // logged to the console once per load
+    // Candidates outlive the load that first showed them: a renamed flag is
+    // usually recognised long after. Only key NAMES are stored, never the
+    // value samples the console prints.
+    const knownHints = new Set();  // everything in stats.unknown
+
+    function loadRelatedKeys() {
+        let saved;
+        try { saved = JSON.parse(localStorage.getItem(RELATED_KEYS_LS) || '[]'); } catch (e) { return; }
+        if (!Array.isArray(saved)) return;
+        for (let i = 0; i < saved.length && stats.unknown.length < MAX_RELATED_KEYS; i++) {
+            if (typeof saved[i] === 'string') {
+                stats.unknown.push(saved[i]);
+                knownHints.add(saved[i]);
+            }
+        }
+    }
+
+    function rememberRelatedKey(k) {
+        if (knownHints.has(k)) return;
+        knownHints.add(k);
+        stats.unknown.push(k);
+        if (stats.unknown.length > MAX_RELATED_KEYS) knownHints.delete(stats.unknown.shift());
+        try {
+            localStorage.setItem(RELATED_KEYS_LS, JSON.stringify(stats.unknown));
+        } catch (e) { /* blocked storage: this load's list still shows */ }
+    }
+
+    loadRelatedKeys();
 
     function scanForRelatedKeys(obj) {
         let keys;
@@ -732,9 +788,7 @@
             const k = keys[i];
             if (!hasOwn.call(flags, k) && !seenHints.has(k) && HINT_RE.test(k)) {
                 seenHints.add(k);
-                if (stats.unknown.length < MAX_UNKNOWN_LOG) {
-                    stats.unknown.push(k);
-                }
+                if (k.length <= 100) rememberRelatedKey(k);
                 let sample;
                 try { sample = String(obj[k]).slice(0, 100); } catch (e) { sample = '(throws)'; }
                 console.info('[Nox] related key seen:', k, '=', sample);
@@ -943,45 +997,68 @@
         } catch (e) {}
     }
 
+    // Children worth walking: every object-valued own property, or the
+    // values of a Map / Set, which has no enumerable keys of its own.
+    // Browser globals are skipped by name as before, and a property that
+    // throws on read is skipped. A failing Object.keys() is deliberately
+    // NOT caught here: it has to reach patch(), which reports the object as
+    // a traversal error.
+    function collectChildren(obj) {
+        const out = [];
+        if (obj instanceof Map || obj instanceof Set) {
+            for (const v of obj.values()) {
+                if (v && typeof v === 'object') out.push(v);
+            }
+            return out;
+        }
+        const keys = Object.keys(obj);
+        for (let i = 0; i < keys.length; i++) {
+            const k = keys[i];
+            if (k === 'window' || k === 'document' || k === 'parent' || k === 'top') continue;
+            let c;
+            try { c = obj[k]; } catch (e) { continue; }
+            if (c && typeof c === 'object') out.push(c);
+        }
+        return out;
+    }
+
     // Iterative depth-first traversal preserves deep-state coverage without
-    // using the JS call stack. Each frame retains only its own key list.
-    // True = traversal completed with no internal patch error.
+    // using the JS call stack. Each frame retains only its own child list.
+    // True = traversal completed with no internal patch error. A walk cut
+    // off at its node budget still returns true: the cut is counted in
+    // stats.overBudget, not treated as an error.
     // Per-flag write failures remain separate diagnostics, not traversal errors.
     function patch(root, mediaOnly = false) {
         const visited = new WeakSet();
-        const stack = [{ obj: root, keys: null, index: 0 }];
+        const stack = [{ obj: root, children: null, index: 0 }];
         let ok = true;
-        let remaining = mediaOnly ? 50000 : Infinity;
+        let remaining = mediaOnly ? MAX_WALK_NODES.media : MAX_WALK_NODES.full;
 
         while (stack.length) {
             const frame = stack[stack.length - 1];
             try {
-                if (frame.keys === null) {
+                if (frame.children === null) {
                     if (!isSafeObject(frame.obj, visited)) {
                         stack.pop();
                         continue;
                     }
                     visited.add(frame.obj);
-                    if (--remaining < 0) break;
+                    if (--remaining < 0) {
+                        stats.overBudget[mediaOnly ? 'media' : 'full']++;
+                        break;
+                    }
                     if (mediaOnly) {
                         removeMediaWarnings(frame.obj);
                         clearContentBlur(frame.obj);
                     } else patchObject(frame.obj);
-                    frame.keys = Object.keys(frame.obj);
+                    frame.children = collectChildren(frame.obj);
                 }
 
-                if (frame.index === frame.keys.length) {
+                if (frame.index === frame.children.length) {
                     stack.pop();
                     continue;
                 }
-                const k = frame.keys[frame.index++];
-                if (k === 'window' || k === 'document' || k === 'parent' || k === 'top') continue;
-
-                let child;
-                try { child = frame.obj[k]; } catch (e) { continue; }
-                if (child && typeof child === 'object') {
-                    stack.push({ obj: child, keys: null, index: 0 });
-                }
+                stack.push({ obj: frame.children[frame.index++], children: null, index: 0 });
             } catch (e) {
                 markError(e, 'walk');
                 ok = false;
@@ -1016,7 +1093,7 @@
         //
         // If the capture itself fails (e.g. an existing getter throws),
         // do NOT install our accessor: replacing the property then would
-        // destroy the live state. Leave it alone; Hooks 2–4 still run.
+        // destroy the live state. Leave it alone; the other hooks still run.
         try {
             if (Object.prototype.hasOwnProperty.call(window, '__INITIAL_STATE__')) {
                 stateVal = window.__INITIAL_STATE__;
@@ -1031,28 +1108,77 @@
             markError(e, 'Existing state capture');
         }
 
+        // Kept as a value so the re-check below can recognise our own
+        // accessor and put the same one back.
+        const stateDesc = {
+            configurable: true,
+            enumerable: true,
+
+            get: function() { return stateVal; },
+
+            set: function(newValue) {
+                // Only treat object assignments as patch attempts, so a
+                // primitive/undefined assignment can't produce a vacuous
+                // patch() -> true -> markOk() after an earlier error.
+                if (newValue && typeof newValue === 'object') {
+                    stats.gateHits.state++;
+                    try {
+                        if (patch(newValue)) markOk();
+                    } catch (e) {
+                        markError(e, 'State patch');
+                    }
+                }
+                stateVal = newValue;
+            }
+        };
+
         if (canInstallStateHook) {
-            Object.defineProperty(window, '__INITIAL_STATE__', {
-                configurable: true,
-                enumerable: true,
+            let takeoverReported = false;   // a failure to take the property back is said once per load
 
-                get: function() { return stateVal; },
+            // The accessor is configurable, so page code CAN replace or
+            // delete it (Object.defineProperty / delete; a plain assignment
+            // goes through the setter and cannot). The indicator watcher
+            // calls this on its infrequent callbacks. If the property is no
+            // longer ours, its current value is taken as the state, patched
+            // as above, and the accessor put back. A value that can't be
+            // read is left alone; a property that can't be replaced ends
+            // the re-check for this load. Both are reported once, not on
+            // every callback.
+            function ensureStateAccessor() {
+                try {
+                    const current = Object.getOwnPropertyDescriptor(window, '__INITIAL_STATE__');
+                    if (current && current.get === stateDesc.get) return;
 
-                set: function(newValue) {
-                    // Only treat object assignments as patch attempts, so a
-                    // primitive/undefined assignment can't produce a vacuous
-                    // patch() -> true -> markOk() after an earlier error.
-                    if (newValue && typeof newValue === 'object') {
-                        stats.gateHits.state++;
-                        try {
-                            if (patch(newValue)) markOk();
-                        } catch (e) {
-                            markError(e, 'State patch');
+                    // undefined once the property was deleted: keep the state we hold.
+                    if (current) {
+                        const foreign = window.__INITIAL_STATE__;
+                        // The object we already patched and hold: only the
+                        // accessor was replaced, not the state.
+                        if (foreign !== stateVal) {
+                            stateVal = foreign;
+                            if (stateVal && typeof stateVal === 'object') {
+                                stats.gateHits.state++;
+                                if (patch(stateVal)) markOk();
+                            }
                         }
                     }
-                    stateVal = newValue;
+
+                    try {
+                        Object.defineProperty(window, '__INITIAL_STATE__', stateDesc);
+                    } catch (e) {
+                        recheckStateHook = function() {};
+                        markError(e, 'State accessor re-install');
+                    }
+                } catch (e) {
+                    if (!takeoverReported) {
+                        takeoverReported = true;
+                        markError(e, 'State re-capture');
+                    }
                 }
-            });
+            }
+
+            recheckStateHook = ensureStateAccessor;
+            Object.defineProperty(window, '__INITIAL_STATE__', stateDesc);
         }
     } catch (e) {
         markError(e, '__INITIAL_STATE__ hook');
@@ -1197,6 +1323,41 @@
         }
     } catch (e) {
         markError(e, 'Response.json hook');
+    }
+
+    // -----------------------------------------------------------------------
+    // Hook 6: XMLHttpRequest.response — X issues GraphQL over
+    // XMLHttpRequest, and a request sent with responseType 'json' is parsed
+    // by the browser: it reaches neither JSON.parse nor Response.json. The
+    // value is gated exactly as in Hook 4.
+    // -----------------------------------------------------------------------
+    try {
+        const xhrProto = window.XMLHttpRequest && XMLHttpRequest.prototype;
+        const responseDesc = xhrProto && Object.getOwnPropertyDescriptor(xhrProto, 'response');
+        if (responseDesc && typeof responseDesc.get === 'function') {
+            Object.defineProperty(xhrProto, 'response', {
+                configurable: true,
+                enumerable: responseDesc.enumerable,
+                get: function() {
+                    const value = responseDesc.get.call(this);
+                    try {
+                        if (value && typeof value === 'object') {
+                            if (objectMayContainFlags(value, JSON_SCAN_DEPTH)) {
+                                stats.gateHits.xhr++;
+                                if (patch(value)) markOk();
+                            } else if (isXApiUrl(this.responseURL)) {
+                                patch(value, true);
+                            }
+                        }
+                    } catch (e) {
+                        markError(e, 'XMLHttpRequest.response patch');
+                    }
+                    return value;
+                }
+            });
+        }
+    } catch (e) {
+        markError(e, 'XMLHttpRequest hook');
     }
 
     // -----------------------------------------------------------------------

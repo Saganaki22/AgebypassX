@@ -1661,3 +1661,135 @@ test('busy timeline changes do not cause observer churn or duplicate indicators'
   assert.equal(callbacks, before);
   assert.equal(env.document.querySelectorAll('#nox-indicator').length, 1);
 });
+
+// ---- XMLHttpRequest.response --------------------------------------------------
+// X issues GraphQL over XMLHttpRequest. A call made with responseType 'json' is
+// parsed by the browser, so it reaches neither JSON.parse nor Response.json.
+function mockXhr(w) {
+  w.XMLHttpRequest = class {
+    constructor() { this.held = null; this.responseURL = ''; }
+    get response() { return this.held; }
+  };
+}
+const xhrResponse = (w, held, url) => { const x = new w.XMLHttpRequest(); x.responseURL = url; x.held = held; return x.response; };
+const deepMediaOf = value => value.data.timeline.instructions[0].entries[0].content.itemContent.tweet_results.result.legacy.extended_entities.media[0];
+// A console row by its label, through a JSON round trip: the script's objects
+// come from the jsdom realm and would not compare strictly equal to ours.
+const lastRow = (env, label) => {
+  env.document.getElementById('nox-indicator').click();
+  const row = env.logs.findLast(entry => entry[0] === label);
+  return row && plain(row[1]);
+};
+const RELATED = 'related keys (kept across loads; NOT verified flags):';
+// One new child of the body: the indicator watcher's callback runs, and with
+// it the __INITIAL_STATE__ re-check.
+const poke = async env => { env.document.body.appendChild(env.document.createElement('div')); await settle(); };
+
+test('XMLHttpRequest.response is patched when the browser parsed it, through neither JSON.parse nor Response.json', t => {
+  const env = browser(t, mockXhr);
+  const flagged = { data: { tweet: { legacy: { [FLAG]: true } } } };
+  assert.equal(xhrResponse(env.window, flagged, xApi).data.tweet.legacy[FLAG], false);
+  assert.equal(xhrResponse(env.window, 'plain text', xApi), 'plain text');   // text responses pass straight through
+  assert.equal('sensitive_media_warning' in deepMediaOf(xhrResponse(env.window, deepMedia(photo()), xApi)), false);
+  assert.equal('sensitive_media_warning' in deepMediaOf(xhrResponse(env.window, deepMedia(photo()), 'https://cdn.example.com/other.json')), true);
+  assert.deepEqual(diagnostics(env).gates, { state: 0, assign: 0, parse: 0, json: 0, xhr: 1 });
+});
+
+test('looks inside Map and Set values, which have no enumerable keys of their own', t => {
+  const env = browser(t, mockXhr), w = env.window;
+  const inMap = { [FLAG]: true }, inSet = { [FLAG]: true }, assigned = { [FLAG]: true }, responded = { [FLAG]: true };
+  w.__INITIAL_STATE__ = { store: new w.Map([['k', { nested: inMap }]]) };
+  w.__INITIAL_STATE__ = new w.Set([{ nested: inSet }]);
+  w.Object.assign({ entities: {} }, { entities: { users: new w.Map([['u', assigned]]) } });
+  xhrResponse(w, new w.Map([['k', { nested: responded }]]), xApi);   // the pre-scan looks inside too
+  assert.deepEqual([inMap[FLAG], inSet[FLAG], assigned[FLAG], responded[FLAG]], [false, false, false, false]);
+  assert.equal(diagnostics(env).gates.xhr, 1);
+  assert.equal(diagnostics(env).errors, 0);
+});
+
+test('a full walk is cut off at its node budget, and the cut is counted instead of passing as a complete patch', t => {
+  const env = browser(t);
+  const leaves = Array.from({ length: 200010 }, () => ({}));
+  const beyond = leaves[leaves.length - 1] = { [FLAG]: true };
+  env.window.__INITIAL_STATE__ = { list: leaves };
+  assert.equal(beyond[FLAG], true);
+  assert.deepEqual(lastRow(env, 'walks over budget:'), { media: 0, full: 1 });
+  assert.equal(diagnostics(env).found[FLAG], 0);
+  assert.equal(diagnostics(env).status, 'ACTIVE');   // a limit reached, not an error
+});
+
+test('the media-only sweep keeps its own budget, and is counted the same way', async t => {
+  const env = browser(t, w => {
+    w.Response = class { constructor(data) { this.data = data; } json() { return Promise.resolve(this.data); } };
+  });
+  const response = new env.window.Response({ pad: Array.from({ length: 50002 }, () => ({})), post: deepMedia(photo()) });
+  Object.defineProperty(response, 'url', { value: xApi });
+  await response.json();
+  assert.equal('sensitive_media_warning' in deepMediaOf(response.data.post), true);   // never reached before the cut
+  assert.deepEqual(lastRow(env, 'walks over budget:'), { media: 1, full: 0 });
+});
+
+test('puts the __INITIAL_STATE__ accessor back when page code replaces or deletes it, patching what the replacement holds', async t => {
+  const env = browser(t), w = env.window;
+  w.__INITIAL_STATE__ = { unrelated: true };
+  const replaced = { [FLAG]: true };
+  Object.defineProperty(w, '__INITIAL_STATE__', { value: replaced, writable: true, configurable: true, enumerable: true });
+  assert.equal(replaced[FLAG], true);                 // the accessor is gone, so nothing patched it
+  await poke(env);
+  assert.equal(replaced[FLAG], false);                // taken as the state and patched when the watcher next ran
+  const later = { [FLAG]: true };
+  w.__INITIAL_STATE__ = later;
+  assert.equal(later[FLAG], false);                   // and the setter is back
+  delete w.__INITIAL_STATE__;
+  await poke(env);
+  assert.equal(Object.hasOwn(w, '__INITIAL_STATE__'), true);
+  assert.equal(w.__INITIAL_STATE__, later);           // the state it held was kept
+  assert.equal(diagnostics(env).status, 'ACTIVE');
+  assert.equal(diagnostics(env).gates.state, 3);
+});
+
+test('leaves a replacement state accessor alone when its value cannot be read, and reports it once', async t => {
+  const env = browser(t), w = env.window;
+  const getter = () => { throw new Error('unreadable'); };
+  Object.defineProperty(w, '__INITIAL_STATE__', { configurable: true, get: getter });
+  await poke(env);
+  await poke(env);
+  assert.equal(Object.getOwnPropertyDescriptor(w, '__INITIAL_STATE__').get, getter);
+  assert.equal(diagnostics(env).status, 'ERROR');
+  assert.equal(diagnostics(env).errors, 1);
+});
+
+test('reports a replacement that can never be taken back once, then stops trying', async t => {
+  const env = browser(t), w = env.window;
+  Object.defineProperty(w, '__INITIAL_STATE__', { value: {}, configurable: false, enumerable: true });
+  await poke(env);
+  await poke(env);
+  assert.equal(Object.getOwnPropertyDescriptor(w, '__INITIAL_STATE__').configurable, false);
+  assert.equal(diagnostics(env).errors, 1);
+});
+
+test('keeps related-key names across loads, and never the values shown beside them', t => {
+  const first = browser(t);
+  first.window.JSON.parse(JSON.stringify({ birthdate: { year: 2008 }, birth_date: 'x', some_new_age_key: 'y' }));
+  const stored = first.window.localStorage.getItem('nox-related-keys-v1');
+  assert.deepEqual(JSON.parse(stored), ['birth_date', 'some_new_age_key']);
+  assert.equal(stored.includes('2008'), false);
+
+  const second = browser(t, w => w.localStorage.setItem('nox-related-keys-v1', stored));
+  assert.deepEqual(lastRow(second, RELATED), ['birth_date', 'some_new_age_key']);   // listed before anything was scanned
+
+  const blocked = browser(t, w => Object.defineProperty(w, 'localStorage', { get() { throw Error('denied'); } }));
+  blocked.window.JSON.parse(JSON.stringify({ birthdate: {}, some_new_age_key: 'y' }));
+  assert.deepEqual(lastRow(blocked, RELATED), ['some_new_age_key']);                // this load's list still shows
+  assert.equal(diagnostics(blocked).status, 'ACTIVE');
+});
+
+test('keeps the newest related keys when the list is full, so a later rename still gets in', t => {
+  const env = browser(t);
+  const payload = { birthdate: {} };
+  for (let i = 0; i < 205; i++) payload['age_probe_' + i] = i;
+  env.window.JSON.parse(JSON.stringify(payload));
+  const keys = JSON.parse(env.window.localStorage.getItem('nox-related-keys-v1'));
+  assert.equal(keys.length, 200);
+  assert.deepEqual([keys[0], keys[199]], ['age_probe_5', 'age_probe_204']);
+});

@@ -1,5 +1,80 @@
 # AgebypassX validation
 
+## 2.5.2 (released 2026-12-07)
+
+Run date: 2026-12-07. Environment for the simulated suite: Windows, Node.js
+24.14.0, jsdom 29.1.1. Base: the 2.5.1 release plus five changes, none of
+which alters what the script does with a payload it already handled. They
+close ways it could silently stop working if X changes how it delivers data,
+and they make two kinds of silent miss visible in the console.
+
+| Check | Result |
+| --- | --- |
+| Full simulated-browser suite | 91 passed, 0 failed |
+| JavaScript syntax (`node --check`) | Passed |
+| `git diff --check` | Passed |
+| Live check | Hands-on by the maintainer; no counters recorded |
+
+The suite grew from 82 to 91 tests. The additions cover each change through
+the script's public hooks, DOM and console output:
+
+- `XMLHttpRequest.response`: a flag inside an object the browser already
+  parsed is patched and counted under `xhr`, without `JSON.parse` or
+  `Response.json` running; a text response comes back as supplied; a media
+  warning below the pre-scan depth is removed for an X API URL and left for
+  any other origin.
+- `Map` and `Set`: a flag held in a value is patched through the state hook,
+  through `Object.assign`, and through the structural pre-scan. The existing
+  tests still hold: a target whose `ownKeys` throws is reported as a
+  traversal error, not skipped silently.
+- Node budgets: a full walk stops after its 200,000 objects and leaves the
+  next one untouched; the media-only sweep stops after its 50,000. Both cuts
+  are counted, and neither turns the indicator red.
+- The `__INITIAL_STATE__` accessor: it is restored after page code replaces
+  it with a data property (which is then patched) and after it is deleted
+  (the state it held is kept). A replacement whose value cannot be read is
+  left alone and reported once; one that can never be replaced is reported
+  once, and the re-check stops.
+- Related-key names: they are carried into a later load and listed there
+  before anything is scanned; the stored value holds names only, never the
+  samples printed beside them; the list keeps its newest 200 entries; and
+  blocked `localStorage` breaks nothing.
+
+### Design notes
+
+Two changes were tried against this suite before release and left out. A
+`Map`/`Set` edit that kept the walker's key reader in place failed 51 of the
+82 tests it ran against, and a proxy over the whole `$R` object broke a page
+that assigns `$R` after the script has run. The walker also lets a failing
+`Object.keys()` through on purpose, so a broken object still turns the
+indicator red; swallowing it failed the two tests that pin that down.
+
+### Live verification
+
+The maintainer installed this build and confirmed on the live site that it
+works. No console counters from that session were recorded, so this report
+makes no claim about which of the new paths the current X build exercises.
+
+### Limits specific to this build
+
+- The live check is hands-on only. Whether the current X build uses the
+  sixth layer, holds anything in a `Map` or `Set`, or replaces the
+  `__INITIAL_STATE__` accessor is not established here. The December 1
+  check found every payload arriving through `JSON.parse` and
+  `Object.assign`; on such a build `xhr` staying at `0` is the expected
+  result, not a failure.
+- No real payload has been measured against the node budgets. If `full`
+  under `walks over budget` climbs during normal use, large payloads are
+  being left partly unpatched and `MAX_WALK_NODES.full` should be raised.
+- The accessor re-check runs only when the indicator watcher's callback
+  fires: when a direct child of the document, root, head or body changes, or
+  at `DOMContentLoaded`. A replaced accessor is noticed on the next such
+  callback, not at the moment of replacement.
+- Three things are now stored on x.com: the indicator preference, the
+  resolver's non-secret request shapes and trimmed post data, and the
+  related-key names. The last holds property names only. The privacy section
+  of the README lists all three.
+
 ## 2.5.1 (released 2026-12-02)
 
 Run date: 2026-12-02. Environment: Windows, Node.js 24.14.0, jsdom 29.1.1, Chrome
@@ -270,7 +345,7 @@ recorded errors, successful flag writes. It was a self-report, not a controlled
 test, and it predates the current X build. The 2.5.0 live check above replaces
 it as the current evidence.
 
-## Reproduce (both versions)
+## Reproduce (all versions)
 
 ```sh
 npm ci --ignore-scripts
