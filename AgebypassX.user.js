@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AgebypassX
 // @namespace    https://github.com/Saganaki22/AgebypassX
-// @version      2.5.2
+// @version      2.5.3
 // @description  Age/sensitive-media bypass for X.com via initial-state and JSON feature-switch patching (Alt+. toggles the dot indicator; click it for diagnostics)
 // @author       Saganaki22
 // @license      MIT
@@ -22,7 +22,7 @@
 
     // GM_info stays available under @grant none in Tampermonkey and
     // Violentmonkey; the typeof guard covers managers where it isn't.
-    let VERSION = '2.5.2';
+    let VERSION = '2.5.3';
     try {
         if (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) {
             VERSION = GM_info.script.version;
@@ -77,17 +77,56 @@
     // diagnostics instead of passing as a complete patch.
     const MAX_WALK_NODES = { media: 50000, full: 200000 };
 
+    // Page-local aggregates only. Read the clock twice per walk and reuse the
+    // node budget counter, so there is no timing or allocation per node.
+    const SLOW_WALK_MS = 50;
+    function emptyWalkMetrics() {
+        return { walks: 0, nodes: 0, totalMs: 0, lastMs: 0, maxMs: 0, slowWalks: 0 };
+    }
+    const walkMetrics = { full: emptyWalkMetrics(), media: emptyWalkMetrics() };
+
+    function walkNow() {
+        try {
+            const value = typeof performance === 'undefined' ? Date.now() : performance.now();
+            return Number.isFinite(value) ? value : NaN;
+        } catch (e) { return NaN; }
+    }
+
+    function recordWalk(kind, started, remaining) {
+        const elapsed = walkNow() - started;
+        const ms = Number.isFinite(elapsed) ? Math.max(0, elapsed) : 0;
+        const data = walkMetrics[kind];
+        data.walks++;
+        // A negative remaining count is the first node we did not process.
+        data.nodes += MAX_WALK_NODES[kind] - Math.max(0, remaining);
+        data.totalMs += ms;
+        data.lastMs = ms;
+        data.maxMs = Math.max(data.maxMs, ms);
+        if (ms >= SLOW_WALK_MS) data.slowWalks++;
+    }
+
+    // Round only when displaying/exporting. Do not give the console live
+    // references to the counters, which would change after the click.
+    function walkPerformanceSnapshot() {
+        const round = ms => Math.round(ms * 100) / 100;
+        const snapshot = kind => {
+            const data = walkMetrics[kind];
+            return { ...data, totalMs: round(data.totalMs), lastMs: round(data.lastMs),
+                maxMs: round(data.maxMs), budgetStops: stats.overBudget[kind] };
+        };
+        return { full: snapshot('full'), media: snapshot('media') };
+    }
+
     // -----------------------------------------------------------------------
-    // Status model — separates current health (recoverable) from
-    // historical error count (cumulative). markOk() is ONLY called after
-    // a gated patch ran and completed without internal patch errors;
-    // unrelated hook invocations never restore the indicator.
-    //
-    // The dot reflects hook/traversal health only. Individual target-flag
-    // writes that throw or don't stick are recorded in stats.writeFailed
-    // (diagnostics), not as traversal failures.
+    // The dot describes the script's health on this page. A successful
+    // traversal cannot confirm whether a particular post rendered.
     // -----------------------------------------------------------------------
-    const status = { ok: true, errors: 0 };
+    const HEALTH_LABELS = { waiting: 'Waiting', ok: 'Active', warn: 'Degraded', err: 'Error' };
+    const status = {
+        state: 'waiting', errors: 0, internalError: false, observed: false,
+        walkIssue: '', quoteIssue: '', quoteLimit: false, lastErrorSource: '',
+        previousMatches: 0, previousFailures: 0
+    };
 
     function zeroFlagCounts() {
         const o = {};
@@ -96,11 +135,12 @@
     }
 
     const stats = {
+        contentChecks: 0, contentWriteFailed: 0,
         mediaWarningsRemoved: 0,
         contentBlurCleared: { possiblySensitive: 0, displaySetting: 0 },
         // Experimental quote resolution. omittedQuotes counts withheld quotes
         // seen in payloads; fetched/rendered/failed count resolutions.
-        experimental: { omittedQuotes: 0, fetched: 0, rendered: 0, failed: 0, gone: 0, templateSeen: false, templateDetailSeen: false, stopped: false, lastError: null, detailFallbacks: 0 },
+        experimental: { omittedQuotes: 0, requests: 0, fetched: 0, rendered: 0, failed: 0, gone: 0, templateSeen: false, templateDetailSeen: false, stopped: false, lastError: null, detailFallbacks: 0 },
         gateHits:    { state: 0, assign: 0, parse: 0, json: 0, xhr: 0 },
         overBudget:  { media: 0, full: 0 },   // walks cut off at MAX_WALK_NODES
         found:       zeroFlagCounts(),  // per flag: times encountered (pre-seeded so zeros are visible)
@@ -115,7 +155,8 @@
     let lastErrLog = 0;
 
     function markError(e, where) {
-        status.ok = false;
+        status.internalError = true;
+        status.lastErrorSource = 'script';
         status.errors++;
 
         stats.errors.push({
@@ -124,7 +165,7 @@
         });
         if (stats.errors.length > MAX_ERROR_LOG) stats.errors.shift();
 
-        setIndicatorState('err');
+        refreshHealth();
 
         const now = Date.now();
         if (now - lastErrLog > 1000) {
@@ -133,11 +174,72 @@
         }
     }
 
-    function markOk() {
-        if (!status.ok) {
-            status.ok = true;
-            setIndicatorState('ok');
+    function refreshHealth() {
+        const state = status.internalError ? 'err'
+            : stats.experimental.stopped || status.quoteLimit || status.walkIssue || status.quoteIssue ? 'warn'
+            : status.observed ? 'ok' : 'waiting';
+        if (state === status.state) return;
+        status.state = state;
+        setIndicatorState(state);
+    }
+
+    function healthNote() {
+        if (status.internalError) return 'An internal error interrupted the script. See Last error.';
+        if (stats.experimental.stopped) return 'X rate-limited quote requests. New requests are paused until reload.';
+        if (status.quoteLimit) return 'Quote requests reached the limit for this page.';
+        if (status.quoteIssue || status.walkIssue) return status.quoteIssue || status.walkIssue;
+        return status.observed
+            ? 'Relevant data observed. This does not confirm that a particular post is visible.'
+            : 'Waiting for relevant data on this page.';
+    }
+
+    function matchCount() {
+        return flagNames.reduce((sum, key) => sum + stats.found[key],
+            stats.birthdate.seen + stats.contentChecks + stats.experimental.omittedQuotes);
+    }
+
+    function writeFailures() {
+        return flagNames.reduce((sum, key) => sum + stats.writeFailed[key],
+            stats.birthdate.failed + stats.contentWriteFailed);
+    }
+
+    // Use changes in actual matches, not gate hits. A state assignment or
+    // an unrelated API response must neither turn the dot green nor clear red.
+    function updateWalkHealth(complete, mediaOnly) {
+        const matches = matchCount(), failures = writeFailures();
+        const relevant = matches > status.previousMatches;
+        const failed = failures > status.previousFailures;
+        status.previousMatches = matches;
+        status.previousFailures = failures;
+        if (!complete) {
+            status.walkIssue = (mediaOnly ? 'Media scan' : 'Full scan') + ' did not finish.';
+        } else if (failed) {
+            status.walkIssue = 'Some fields could not be read or written.';
+        } else if (relevant) {
+            status.walkIssue = '';
+            status.internalError = false;
+            status.observed = true;
+        } else return;
+        refreshHealth();
+    }
+
+    // Quote failures recover independently. A successful walk cannot undo a
+    // rate limit, and a successful fetch cannot clear a traversal error.
+    function updateQuoteHealth(outcome) {
+        if (outcome === 'reset') {
+            status.observed = false;
+            status.previousMatches = matchCount();
+            if (status.lastErrorSource === 'quote') status.lastErrorSource = '';
         }
+        if (outcome === 'failed') {
+            status.lastErrorSource = 'quote';
+            status.quoteIssue = 'A quote request or card failed. See Last error.';
+        } else if (outcome === 'limit') {
+            status.quoteLimit = true;
+        } else {
+            status.quoteIssue = '';
+        }
+        refreshHealth();
     }
 
     // -----------------------------------------------------------------------
@@ -205,8 +307,11 @@
     // Indicator
     // -----------------------------------------------------------------------
     const CSS = `
-        #nox-indicator{position:fixed;top:20px;right:20px;width:16px;height:16px;box-sizing:content-box;padding:0;border-radius:50%;background:#00ff66;border:2px solid #fff;box-shadow:0 0 15px #00ff66;z-index:9999999;cursor:pointer}
+        #nox-indicator{position:fixed;top:20px;right:20px;width:16px;height:16px;box-sizing:content-box;padding:0;border-radius:50%;background:#9099a1;border:2px solid #fff;box-shadow:0 0 10px #9099a1;z-index:9999999;cursor:pointer}
+        #nox-indicator[data-state="ok"]{background:#00ff66;box-shadow:0 0 15px #00ff66}
+        #nox-indicator[data-state="warn"]{background:#ff9500;box-shadow:0 0 15px #ff9500}
         #nox-indicator[data-state="err"]{background:#ff3333;box-shadow:0 0 15px #ff3333}
+        #nox-indicator:focus-visible,#nox-diagnostics :focus-visible{outline:2px solid Highlight;outline-offset:3px}
         #nox-indicator[data-hidden="true"],#nox-diagnostics[hidden]{display:none}
         #nox-diagnostics{position:fixed;top:52px;right:20px;z-index:9999999;width:min(320px,calc(100vw - 40px));max-height:calc(100vh - 72px);overflow:auto;box-sizing:border-box;padding:16px;border:1px solid GrayText;border-radius:12px;color-scheme:light dark;background:Canvas;color:CanvasText;box-shadow:0 8px 24px #0004;font:14px/1.4 system-ui,sans-serif}
         #nox-diagnostics h2{font-size:16px;margin:0;padding-right:28px}
@@ -215,10 +320,13 @@
         #nox-diagnostics dd{margin:0 0 8px;font-variant-numeric:tabular-nums;font-weight:600;overflow-wrap:anywhere}
         #nox-diagnostics dd.nox-err{color:#e0245e}
         #nox-diagnostics .nox-code{display:block;white-space:pre;overflow-x:auto;max-width:100%;box-sizing:border-box;font:12px/1.4 ui-monospace,Consolas,Menlo,monospace;background:rgba(255,255,255,.07);border-radius:6px;padding:6px 8px;cursor:pointer;user-select:text}
-        #nox-diagnostics .nox-code:hover,#nox-diagnostics .nox-code:focus-visible{background:rgba(255,255,255,.13);outline:none}
+        #nox-diagnostics .nox-code:hover,#nox-diagnostics .nox-code:focus-visible{background:rgba(255,255,255,.13)}
         #nox-diagnostics .nox-code[data-copied="true"]::after{content:"Copied";position:sticky;float:right;margin-left:16px;color:#00ba7c;font:600 12px/1.4 system-ui,sans-serif}
         #nox-diagnostics .nox-code[data-copied="manual"]::after{content:"Press Ctrl+C";position:sticky;float:right;margin-left:16px;color:GrayText;font:600 12px/1.4 system-ui,sans-serif}
         #nox-diagnostics button{font:inherit;margin-right:8px;padding:4px 8px;cursor:pointer}
+        #nox-health-note{font-size:13px;margin:8px 0 0}
+        #nox-report{display:block;box-sizing:border-box;margin-top:8px;width:100%;font:12px/1.45 ui-monospace,monospace;resize:vertical}
+        #nox-report[hidden]{display:none}
         .nox-quoted{display:block;border:1px solid rgb(47,51,54);border-radius:16px;margin-top:12px;overflow:hidden;color:inherit;font:15px/20px "TwitterChirp",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:transparent}
         .nox-quoted[data-nox-theme="light"]{border-color:rgb(207,217,222)}
         .nox-quoted .nqx-head{position:relative;display:flex;gap:10px;padding:12px 12px 4px;color:inherit;transition:background-color .15s}
@@ -344,7 +452,8 @@
         const dotEl = document.getElementById('nox-indicator');
         if (dotEl) {
             dotEl.dataset.state = state;
-            dotEl.title = 'Nox: ' + (state === 'ok' ? 'ACTIVE' : 'ERROR') + ' — open diagnostics';
+            dotEl.title = 'AgebypassX diagnostics — ' + HEALTH_LABELS[state];
+            dotEl.setAttribute('aria-label', dotEl.title);
         }
     }
 
@@ -390,58 +499,89 @@
         }
     }
 
-    // The panel shows what explains a miss on today's X, and keeps itself up to
-    // date while open. Re-rendering identical text would make screen readers
-    // re-announce it, so each tick is compared against the last render first.
+    // Export a fixed set of aggregate counters. Never include URLs, account
+    // identifiers, discovered keys, response data, or free-form error strings.
+    function diagnosticsReport() {
+        const q = stats.experimental, perf = walkPerformanceSnapshot();
+        return {
+            version: typeof VERSION === 'string' && /^\d+(?:\.\d+){1,3}$/.test(VERSION) ? VERSION : 'unknown',
+            status: HEALTH_LABELS[status.state].toUpperCase(),
+            errors: status.errors, writeFailures: writeFailures(),
+            walksOverBudget: stats.overBudget.full + stats.overBudget.media,
+            mediaWarningsRemoved: stats.mediaWarningsRemoved,
+            contentBlurCleared: stats.contentBlurCleared.possiblySensitive + stats.contentBlurCleared.displaySetting,
+            quoteRequests: q.requests, quotesSeen: q.omittedQuotes, quotesShown: q.rendered,
+            quotesUnavailable: q.gone, quoteFailures: q.failed,
+            walks: perf.full.walks + perf.media.walks,
+            slowWalks: perf.full.slowWalks + perf.media.slowWalks,
+            maxWalkMs: Math.max(perf.full.maxMs, perf.media.maxMs)
+        };
+    }
+
+    // Refresh the status announcement only when the reason changes. Frequent
+    // timing and counter updates should neither interrupt speech nor steal focus.
     let panelTimer = 0, panelLast = '';
     function updateDiagnosticsPanel(list) {
-        const xq = stats.experimental;
-        const lastErr = xq.lastError
-            ? (/^HTTP \d+/.test(xq.lastError.detail) ? xq.lastError.detail
-                : ((xq.lastError.status ? 'HTTP ' + xq.lastError.status + ' — ' : '') + xq.lastError.detail))
-            : (stats.errors.length ? stats.errors[stats.errors.length - 1].where + ': ' + stats.errors[stats.errors.length - 1].message : 'None');
+        const xq = stats.experimental, report = diagnosticsReport();
+        const note = document.getElementById('nox-health-note'), reason = healthNote();
+        if (note && note.textContent !== reason) note.textContent = reason;
+        const error = stats.errors[stats.errors.length - 1];
+        const lastErr = !status.internalError && status.lastErrorSource === 'quote' && xq.lastError
+            ? xq.lastError.detail : error ? error.where + ': ' + error.message : 'None';
         // One column: label, then value beneath. No column can be squeezed by a
         // long value, however large the counters grow. Thousands are grouped so
         // 12,345 reads at a glance.
         const n = v => v.toLocaleString(undefined, { useGrouping: true });
         const rows = [
-            ['Status', status.ok ? 'Active' : 'Error' + (status.errors ? ' (' + n(status.errors) + ')' : '')],
-            ['Media warnings removed', n(stats.mediaWarningsRemoved)],
-            ['Content blur cleared', n(stats.contentBlurCleared.possiblySensitive + stats.contentBlurCleared.displaySetting)],
-            // "unavailable" = X itself has nothing for the post (deleted, suspended,
-            // protected). Not our failure; only refused/broken requests are "failed".
+            ['Status', HEALTH_LABELS[status.state]],
+            ['Media warnings removed', n(report.mediaWarningsRemoved)],
+            ['Content blur cleared', n(report.contentBlurCleared)],
             ['Quoted posts', n(xq.omittedQuotes) + ' seen · ' + n(xq.rendered) + ' shown'
                 + (xq.gone ? ' · ' + n(xq.gone) + ' unavailable' : '') + (xq.failed ? ' · ' + n(xq.failed) + ' failed' : '')],
+            ['Write failures', n(report.writeFailures)],
+            ['Walks over budget', n(report.walksOverBudget)],
+            ['Walk performance', n(report.walks) + (report.walks === 1 ? ' walk' : ' walks')
+                + ' · ' + n(report.slowWalks) + ' slow · ' + n(report.maxWalkMs) + ' ms max'],
             ['Last error', lastErr]
         ];
-        const signature = JSON.stringify([status.ok, rows]);
+        const signature = JSON.stringify(rows);
         if (signature === panelLast) return;
         panelLast = signature;
-        const entries = document.createDocumentFragment();
         rows.forEach(([label, value], i) => {
-            const term = document.createElement('dt');
-            const detail = document.createElement('dd');
-            term.textContent = label;
+            let detail = list.children[2 * i + 1];
+            if (!detail) {
+                const term = document.createElement('dt');
+                term.textContent = label;
+                detail = document.createElement('dd');
+                list.append(term, detail);
+            } else if (detail.textContent === value) return;
             if (i === rows.length - 1 && value !== 'None') {
                 // The full error, in a code block that scrolls sideways rather
                 // than overflowing, and copies itself on click — so a report
                 // can paste exactly what happened.
                 detail.className = 'nox-err';
-                const code = document.createElement('code');
+                const code = detail.querySelector('code') || document.createElement('code');
+                if (!code.parentNode) {
+                    code.addEventListener('click', () => copyText(code.textContent, code));
+                    code.addEventListener('keydown', event => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault();
+                            code.click();
+                        }
+                    });
+                    detail.replaceChildren(code);
+                }
                 code.className = 'nox-code';
                 code.textContent = value;
                 code.tabIndex = 0;
                 code.setAttribute('role', 'button');
                 code.setAttribute('aria-label', 'Copy last error');
                 code.title = 'Click to copy';
-                code.addEventListener('click', () => copyText(value, code));
-                detail.appendChild(code);
             } else {
+                detail.className = '';
                 detail.textContent = String(value);
             }
-            entries.append(term, detail);
         });
-        list.replaceChildren(entries);
     }
 
     // Copy to the clipboard; if the browser refuses, select the text so a
@@ -482,8 +622,10 @@
         const subtitle = document.createElement('p');
         subtitle.className = 'nox-sub';
         subtitle.textContent = 'Diagnostics';
+        const note = document.createElement('p');
+        note.id = 'nox-health-note';
+        note.setAttribute('role', 'status');
         const list = document.createElement('dl');
-        list.setAttribute('aria-live', 'polite');
         // Corner ✕, shown ONLY while the dot is hidden (see updateDotToggle):
         // that is the one state where the dot can't be clicked to close the
         // panel. Flex-centred SVG so no font metrics can push it off-centre.
@@ -495,6 +637,37 @@
         close.innerHTML = '<svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true">' +
             '<path d="M1 1l12 12M13 1L1 13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
         close.addEventListener('click', () => closeDiagnostics(true));
+        const copy = document.createElement('button');
+        copy.id = 'nox-copy-diagnostics';
+        copy.type = 'button';
+        copy.textContent = 'Copy diagnostics';
+        copy.title = 'Copy version, health, counts and timings only';
+        const result = document.createElement('span');
+        result.id = 'nox-copy-result';
+        result.setAttribute('role', 'status');
+        const report = document.createElement('textarea');
+        report.id = 'nox-report';
+        report.readOnly = true;
+        report.hidden = true;
+        report.rows = 5;
+        report.setAttribute('aria-label', 'Diagnostics to copy');
+        copy.addEventListener('click', async () => {
+            const text = JSON.stringify(diagnosticsReport(), null, 2);
+            report.hidden = true;
+            result.textContent = '';
+            try {
+                await navigator.clipboard.writeText(text);
+                result.textContent = 'Copied';
+            } catch (e) {
+                report.value = text;
+                report.hidden = false;
+                result.textContent = 'Copy the selected text.';
+                if (!panel.hidden) {
+                    report.focus();
+                    report.select();
+                }
+            }
+        });
         // Footer: the one user setting this script has, shown and changeable.
         const foot = document.createElement('div');
         foot.className = 'nox-foot';
@@ -523,7 +696,7 @@
             event.stopPropagation();
             closeDiagnostics(true);
         });
-        panel.append(title, subtitle, list, close, foot);
+        panel.append(title, subtitle, note, list, close, copy, result, report, foot);
         return panel;
     }
 
@@ -531,6 +704,8 @@
         const panel = document.getElementById('nox-diagnostics');
         if (panel?.hidden) {
             panel.hidden = false;
+            panel.querySelector('#nox-report').hidden = true;
+            panel.querySelector('#nox-copy-result').textContent = '';
             panelLast = '';
             updateDiagnosticsPanel(panel.querySelector('dl'));
             startPanelLive();
@@ -540,7 +715,8 @@
         }
 
         console.group('[Nox] diagnostics v' + VERSION);
-        console.log('status:', status.ok ? 'ACTIVE' : 'ERROR', '| total errors:', status.errors);
+        console.log('status:', HEALTH_LABELS[status.state].toUpperCase(), '| total errors:', status.errors);
+        console.log('health detail:', healthNote());
 
         console.log('data observed:', {
             initialStateObject: stats.gateHits.state > 0,
@@ -549,14 +725,16 @@
 
         console.log('gate hits:', stats.gateHits);
         console.log('walks over budget:', stats.overBudget);
+        console.log('walk performance:', walkPerformanceSnapshot());
 
         console.log('flags found:', stats.found);
         console.log('flags changed:', stats.changed);
         console.log('flag process/write failures:', stats.writeFailed);
+        console.log('content write failures:', stats.contentWriteFailed);
         console.log('birthdate:', stats.birthdate);
         console.log('media warnings removed:', stats.mediaWarningsRemoved);
         console.log('content blur cleared:', stats.contentBlurCleared);
-        console.log('experimental quotes:', stats.experimental,
+        console.log('experimental quotes:', { ...stats.experimental },
             '| pending:', omittedQuotes.size, '| template:', !!XQ.template, '| auth:', !!XQ.auth,
             '| enabled:', experimentalQuotes);
 
@@ -616,7 +794,7 @@
         if (panel.parentNode !== body) body.appendChild(panel);
 
         dot.setAttribute('aria-expanded', String(!panel.hidden));
-        setIndicatorState(status.ok ? 'ok' : 'err');
+        setIndicatorState(status.state);
         applyIndicatorVisibility();
     }
 
@@ -752,8 +930,7 @@
     const HINT_RE = /(^|[^a-z])(age|birth|minor|sensitive|blur|restrict|verif|interstitial)([^a-z]|$)/i;
     const seenHints = new Set();   // logged to the console once per load
     // Candidates outlive the load that first showed them: a renamed flag is
-    // usually recognised long after. Only key NAMES are stored, never the
-    // value samples the console prints.
+    // usually recognised long after. Keep the console and storage names-only.
     const knownHints = new Set();  // everything in stats.unknown
 
     function loadRelatedKeys() {
@@ -761,7 +938,8 @@
         try { saved = JSON.parse(localStorage.getItem(RELATED_KEYS_LS) || '[]'); } catch (e) { return; }
         if (!Array.isArray(saved)) return;
         for (let i = 0; i < saved.length && stats.unknown.length < MAX_RELATED_KEYS; i++) {
-            if (typeof saved[i] === 'string') {
+            if (typeof saved[i] === 'string' && saved[i].length <= 100 && HINT_RE.test(saved[i])
+                    && !hasOwn.call(flags, saved[i]) && !knownHints.has(saved[i])) {
                 stats.unknown.push(saved[i]);
                 knownHints.add(saved[i]);
             }
@@ -786,12 +964,10 @@
 
         for (let i = 0; i < keys.length; i++) {
             const k = keys[i];
-            if (!hasOwn.call(flags, k) && !seenHints.has(k) && HINT_RE.test(k)) {
+            if (k.length <= 100 && !hasOwn.call(flags, k) && !seenHints.has(k) && HINT_RE.test(k)) {
                 seenHints.add(k);
-                if (k.length <= 100) rememberRelatedKey(k);
-                let sample;
-                try { sample = String(obj[k]).slice(0, 100); } catch (e) { sample = '(throws)'; }
-                console.info('[Nox] related key seen:', k, '=', sample);
+                rememberRelatedKey(k);
+                console.info('[Nox] related key seen:', k);
             }
         }
     }
@@ -812,8 +988,11 @@
     }
 
     function removeWarning(owner, key) {
-        if (owner && hasOwn.call(owner, key) && owner[key] && typeof owner[key] === 'object'
-                && Reflect.deleteProperty(owner, key)) stats.mediaWarningsRemoved++;
+        if (owner && hasOwn.call(owner, key) && owner[key] && typeof owner[key] === 'object') {
+            stats.contentChecks++;
+            if (Reflect.deleteProperty(owner, key)) stats.mediaWarningsRemoved++;
+            else stats.contentWriteFailed++;
+        }
     }
 
     function removeMediaWarnings(obj) {
@@ -851,6 +1030,17 @@
         return !!media && media.every(hasUsableMedia);
     }
 
+    function checkContentFlag(owner, key, desired, counter) {
+        stats.contentChecks++;
+        try {
+            const cur = owner[key];
+            const next = coerceLike(cur, desired);
+            if (cur === next) return;
+            if (verifiedWrite(owner, key, next)) stats.contentBlurCleared[counter]++;
+            else stats.contentWriteFailed++;
+        } catch (e) { stats.contentWriteFailed++; }
+    }
+
     // X's one-click "View" blur ("The following media includes potentially
     // sensitive content") is drawn when a post is possibly_sensitive AND the
     // account preference display_sensitive_media is off. Both are display
@@ -860,11 +1050,7 @@
     function clearContentBlur(obj) {
         try {
             if (hasOwn.call(obj, 'display_sensitive_media')) {
-                const cur = obj.display_sensitive_media;
-                const next = coerceLike(cur, true);
-                if (cur !== next && verifiedWrite(obj, 'display_sensitive_media', next)) {
-                    stats.contentBlurCleared.displaySetting++;
-                }
+                checkContentFlag(obj, 'display_sensitive_media', true, 'displaySetting');
             }
         } catch (e) {}
 
@@ -878,11 +1064,7 @@
             const legacy = obj.legacy;
             if (legacy && typeof legacy === 'object' && legacy.possibly_sensitive !== undefined
                     && legacy.possibly_sensitive !== null && hasUsableMediaList(obj)) {
-                const cur = legacy.possibly_sensitive;
-                const next = coerceLike(cur, false);
-                if (cur !== next && verifiedWrite(legacy, 'possibly_sensitive', next)) {
-                    stats.contentBlurCleared.possiblySensitive++;
-                }
+                checkContentFlag(legacy, 'possibly_sensitive', false, 'possiblySensitive');
             }
         } catch (e) {}
     }
@@ -896,7 +1078,7 @@
     // post it withholds from a timeline, but keeps legacy.quoted_status_id_str
     // (and usually quoted_status_permalink). Remember parent -> quoted so the
     // DOM layer can resolve it later. No network here.
-    const omittedQuotes = new Map(); // parentId -> { quotedId, quotedPath }
+    const omittedQuotes = new Map(); // parentId -> { quotedId, since }
     const XQ_MAX_TRACKED = 500;
 
     // Experimental resolver state. Declared here, not at the bottom, because
@@ -905,15 +1087,24 @@
         MAX_INFLIGHT: 3, MAX_PER_PAGE: 60, SPACING_MS: 200, GIVE_UP_MS: 30000,
         UNAVAILABLE_RE: /^This post is unavailable\.?$/,
         LOADING_TEXT: 'Loading…',
-        template: null,         // { url } of a real TweetResultByRestId call the page made
-        templateDetail: null,   // { url } of a real TweetDetail call, for the fallback
+        template: null,         // validated TweetResultByRestId URL
+        templateDetail: null,   // validated TweetDetail URL
         auth: null,             // { authorization, 'x-csrf-token', ... } from a real call
         nativeFetch: null,
+        account: undefined,     // undefined during setup, null for memory-only use
+        generation: 0,          // rejects late responses, even after an A → B → A switch
+        controllers: new Set(),
+        originalCards: new WeakMap(),
+        openMenus: new Set(),    // video menus may be attached outside the card
         cache: new Map(),       // quotedId -> tweet | null (failed)
-        inflight: 0, fetched: 0, lastLaunch: 0, stopped: false, timer: 0,
+        inflight: 0, lastLaunch: 0, timer: 0,
         inflightIds: new Set() // quotes with a request in flight; never relaunch these
     };
-    let xqObserver = null, xqObserverWaiting = false;
+    let xqObserver = null, xqObserverWaiting = false, xqBatchChecked = false;
+
+    function xqValidId(value) {
+        return typeof value === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(value);
+    }
 
     function recordOmittedQuote(obj) {
         if (!experimentalQuotes || !obj || typeof obj !== 'object') return;
@@ -927,11 +1118,19 @@
             // field missing entirely, or a tombstone (TweetUnavailable /
             // TweetTombstone) — which is what later timeline pages carry.
             const parentId = obj.rest_id || legacy.id_str;
-            if (!parentId || omittedQuotes.has(parentId)) return;
+            const quotedId = legacy.quoted_status_id_str;
+            // IDs become part of both CSS selectors and local post links.
+            if (!xqValidId(parentId) || !xqValidId(quotedId)) return;
+            // Check once per synchronous batch, never per walked object. The
+            // initial-state hook can run before the cache has been initialized.
+            if (XQ.account !== undefined && !xqBatchChecked) {
+                xqBatchChecked = true;
+                queueMicrotask(() => { xqBatchChecked = false; });
+                xqSyncAccount();
+            }
+            if (omittedQuotes.has(parentId)) return;
             if (omittedQuotes.size >= XQ_MAX_TRACKED) omittedQuotes.delete(omittedQuotes.keys().next().value);
-            const permalink = legacy.quoted_status_permalink && legacy.quoted_status_permalink.url;
-            const path = permalink ? String(permalink).replace(/^https?:\/\/(?:www\.)?(?:x|twitter)\.com\//, '/') : null;
-            omittedQuotes.set(parentId, { quotedId: String(legacy.quoted_status_id_str), quotedPath: path, since: Date.now() });
+            omittedQuotes.set(parentId, { quotedId, since: null });
             stats.experimental.omittedQuotes++;
             ensureQuoteObserver();
             scheduleQuoteScan();
@@ -1029,10 +1228,12 @@
     // stats.overBudget, not treated as an error.
     // Per-flag write failures remain separate diagnostics, not traversal errors.
     function patch(root, mediaOnly = false) {
+        const started = walkNow();
+        const kind = mediaOnly ? 'media' : 'full';
         const visited = new WeakSet();
         const stack = [{ obj: root, children: null, index: 0 }];
         let ok = true;
-        let remaining = mediaOnly ? MAX_WALK_NODES.media : MAX_WALK_NODES.full;
+        let remaining = MAX_WALK_NODES[kind];
 
         while (stack.length) {
             const frame = stack[stack.length - 1];
@@ -1044,7 +1245,7 @@
                     }
                     visited.add(frame.obj);
                     if (--remaining < 0) {
-                        stats.overBudget[mediaOnly ? 'media' : 'full']++;
+                        stats.overBudget[kind]++;
                         break;
                     }
                     if (mediaOnly) {
@@ -1065,6 +1266,8 @@
                 stack.pop();
             }
         }
+        recordWalk(kind, started, remaining);
+        updateWalkHealth(ok && remaining >= 0, mediaOnly);
         return ok;
     }
 
@@ -1100,7 +1303,7 @@
 
                 if (stateVal && typeof stateVal === 'object') {
                     stats.gateHits.state++;
-                    if (patch(stateVal)) markOk();
+                    patch(stateVal);
                 }
             }
         } catch (e) {
@@ -1117,13 +1320,11 @@
             get: function() { return stateVal; },
 
             set: function(newValue) {
-                // Only treat object assignments as patch attempts, so a
-                // primitive/undefined assignment can't produce a vacuous
-                // patch() -> true -> markOk() after an earlier error.
+                // Only object assignments are meaningful state updates.
                 if (newValue && typeof newValue === 'object') {
                     stats.gateHits.state++;
                     try {
-                        if (patch(newValue)) markOk();
+                        patch(newValue);
                     } catch (e) {
                         markError(e, 'State patch');
                     }
@@ -1158,7 +1359,7 @@
                             stateVal = foreign;
                             if (stateVal && typeof stateVal === 'object') {
                                 stats.gateHits.state++;
-                                if (patch(stateVal)) markOk();
+                                patch(stateVal);
                             }
                         }
                     }
@@ -1195,7 +1396,7 @@
             if (target && typeof target === 'object') {
                 if (target.featureSwitch || target.entities || target.users) {
                     stats.gateHits.assign++;
-                    if (patch(target)) markOk();
+                    patch(target);
                 }
             }
         } catch (e) {
@@ -1217,7 +1418,7 @@
         try {
             if (result && typeof result === 'object' && textMayContainFlags(text)) {
                 stats.gateHits.parse++;
-                if (patch(result)) markOk();
+                patch(result);
             }
         } catch (e) {
             markError(e, 'JSON.parse patch');
@@ -1306,7 +1507,7 @@
                         if (data && typeof data === 'object') {
                             if (objectMayContainFlags(data, JSON_SCAN_DEPTH)) {
                                 stats.gateHits.json++;
-                                if (patch(data)) markOk();
+                                patch(data);
                             } else if (isXApiUrl(this.url)) {
                                 patch(data, true);
                             }
@@ -1344,7 +1545,7 @@
                         if (value && typeof value === 'object') {
                             if (objectMayContainFlags(value, JSON_SCAN_DEPTH)) {
                                 stats.gateHits.xhr++;
-                                if (patch(value)) markOk();
+                                patch(value);
                             } else if (isXApiUrl(this.responseURL)) {
                                 patch(value, true);
                             }
@@ -1367,28 +1568,63 @@
     // timeline (typically NSFW-labeled accounts) while the permalink still
     // serves it. This section:
     //   (a) learns the exact TweetResultByRestId request the page itself
-    //       makes — query id, features blob and auth headers — by observing
-    //       the page's own fetch() calls, so nothing is hardcoded that X can
-    //       rotate;
+    //       makes, keeping session headers in memory only;
     //   (b) replays that request per withheld quote with only tweetId swapped,
     //       and runs the result through the normal patcher so any interstitial
     //       or blur on it is cleared like everywhere else;
     //   (c) renders a card in place of "This post is unavailable."
     // It never touches X's internals; it is a DOM overlay. Politeness: results
-    // are cached, at most two requests are in flight, launches are spaced out,
+    // are cached, at most three requests are in flight, launches are spaced out,
     // there is a per-page cap, and a 429 stops everything.
     // -----------------------------------------------------------------------
+    const XQ_HEADER_NAMES = ['authorization', 'x-csrf-token', 'x-twitter-auth-type', 'x-twitter-active-user', 'x-twitter-client-language'];
     function xqHeadersOf(init) {
         try {
             const h = init && init.headers;
             if (!h) return null;
             const get = typeof h.get === 'function' ? k => h.get(k) : k => h[k];
-            const out = {};
-            for (const k of ['authorization', 'x-csrf-token', 'x-twitter-auth-type', 'x-twitter-active-user', 'x-twitter-client-language']) {
+            const out = Object.create(null);
+            for (const k of XQ_HEADER_NAMES) {
                 const v = get(k);
                 if (typeof v === 'string' && v) out[k] = v;
             }
             return out.authorization && out['x-csrf-token'] ? out : null;
+        } catch (e) { return null; }
+    }
+
+    const XQ_REST = { operation: 'TweetResultByRestId', idKey: 'tweetId', slot: 'template', store: XQ_TEMPLATE_KEY, seen: 'templateSeen' };
+    const XQ_DETAIL = { operation: 'TweetDetail', idKey: 'focalTweetId', slot: 'templateDetail', store: XQ_TEMPLATE_DETAIL_KEY, seen: 'templateDetailSeen' };
+    const XQ_QUERIES = [XQ_REST, XQ_DETAIL];
+
+    // Page requests and localStorage are both untrusted. Never decide where to
+    // send session headers from a substring of a URL, its query or its hash.
+    function xqGraphql(value) {
+        if (typeof value !== 'string') return null;
+        try {
+            const url = new URL(value, location.href);
+            if (url.protocol !== 'https:' || url.username || url.password || url.port ||
+                    !/^(?:api\.)?(?:x|twitter)\.com$/.test(url.hostname)) return null;
+            const path = /^\/(?:i\/api\/)?graphql\/[A-Za-z0-9_-]+\/([A-Za-z0-9_]+)$/.exec(url.pathname);
+            return path ? { url, operation: path[1] } : null;
+        } catch (e) { return null; }
+    }
+
+    function xqTemplate(request, query) {
+        if (!request || request.operation !== query.operation) return null;
+        try {
+            const src = request.url;
+            const clean = new URL(src.pathname, src.origin);
+            // Drop the original post ID, fragments and unrelated query parameters.
+            for (const key of ['variables', 'features', 'fieldToggles']) {
+                const values = src.searchParams.getAll(key);
+                if (!values.length && key !== 'variables') continue;
+                if (values.length !== 1) return null;
+                const obj = originalParse(values[0]);
+                if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+                if (key === 'variables') delete obj[query.idKey];
+                clean.searchParams.set(key, stringify(obj));
+            }
+            return clean;
         } catch (e) { return null; }
     }
 
@@ -1398,31 +1634,25 @@
     // hooked so the template is learned either way.
     (function observeXTransport() {
         if (!experimentalQuotes) return;
-        // Both queries the resolver may replay, learned from the page itself.
-        // The second is the fallback: some withheld posts come back empty from
-        // TweetResultByRestId but are served by TweetDetail — which is exactly
-        // the request X makes when you click through to the post.
-        const XQ_QUERIES = [
-            { re: /\/graphql\/[^/]+\/TweetResultByRestId\b/, slot: 'template', store: XQ_TEMPLATE_KEY, seen: 'templateSeen' },
-            { re: /\/graphql\/[^/]+\/TweetDetail\b/,         slot: 'templateDetail', store: XQ_TEMPLATE_DETAIL_KEY, seen: 'templateDetailSeen' }
-        ];
-        const note = (url, headers) => {
+        const note = (request, headers, generation = null) => {
             try {
-                if (typeof url !== 'string') return;
-                const q = XQ_QUERIES.find(q => q.re.test(url));
+                if (!request || (generation !== null && generation !== XQ.generation)) return;
+                const auth = xqHeadersOf({ headers });
+                const account = XQ.account;
+                xqSyncAccount(auth);
+                // Ignore an XHR opened before the account changed. A fetch
+                // arrives here directly, without the XHR open/send gap.
+                if (generation !== null && account !== XQ.account) return;
+                const q = XQ_QUERIES.find(q => q.operation === request.operation);
                 if (q) {
-                    XQ[q.slot] = { url: new URL(url, location.href) };
-                    // Non-secret build config (query id + feature flags): keep it
-                    // across loads, since a cold timeline load never makes this call.
-                    try { localStorage.setItem(q.store, XQ[q.slot].url.href); } catch (e2) {}
-                    const auth = xqHeadersOf({ headers });
-                    if (auth) XQ.auth = auth;
+                    const template = xqTemplate(request, q);
+                    if (!template) return;
+                    XQ[q.slot] = template;
+                    try { localStorage.setItem(q.store, template.href); } catch (e2) {}
                     stats.experimental[q.seen] = true;
                     scheduleQuoteScan();
-                } else if (/\/graphql\//.test(url)) {
-                    const auth = xqHeadersOf({ headers });
-                    if (auth && !XQ.auth) XQ.auth = auth;
                 }
+                if (auth && (q || !XQ.auth)) XQ.auth = auth;
             } catch (e) {}
         };
 
@@ -1432,7 +1662,12 @@
             const nativeFetch = window.fetch.bind(window);
             XQ.nativeFetch = nativeFetch;
             const wrapped = function(input, init) {
-                note(typeof input === 'string' ? input : (input && input.url), init && init.headers);
+                try {
+                    const method = (init && init.method) || (input && input.method) || 'GET';
+                    if (String(method).toUpperCase() === 'GET') {
+                        note(xqGraphql(typeof input === 'string' ? input : (input && input.url)), init && init.headers);
+                    }
+                } catch (e) { /* Observation must not break the page's request. */ }
                 return nativeFetch.apply(this, arguments);
             };
             spoofAs(nativeFetch, wrapped, 'fetch');
@@ -1441,20 +1676,34 @@
 
         const XP = window.XMLHttpRequest && window.XMLHttpRequest.prototype;
         if (XP && typeof XP.open === 'function' && typeof XP.send === 'function' && typeof XP.setRequestHeader === 'function') {
-            const meta = new WeakMap(); // xhr -> { url, headers }
+            const meta = new WeakMap(); // Only retain headers for eligible GraphQL GETs.
             const open = XP.open, setHeader = XP.setRequestHeader, send = XP.send;
             const noxOpen = function(method, url) {
-                meta.set(this, { url: String(url), headers: {} });
-                return open.apply(this, arguments);
+                const result = open.apply(this, arguments);
+                meta.delete(this);
+                try {
+                    const request = String(method).toUpperCase() === 'GET' && xqGraphql(String(url));
+                    if (request) {
+                        xqSyncAccount();
+                        meta.set(this, { request, headers: Object.create(null), generation: XQ.generation });
+                    }
+                } catch (e) {}
+                return result;
             };
             const noxSetHeader = function(name, value) {
+                const result = setHeader.apply(this, arguments);
                 const m = meta.get(this);
-                if (m) { try { m.headers[String(name).toLowerCase()] = String(value); } catch (e) {} }
-                return setHeader.apply(this, arguments);
+                if (m && typeof name === 'string' && XQ_HEADER_NAMES.includes(name.toLowerCase())) {
+                    m.headers[name.toLowerCase()] = value;
+                }
+                return result;
             };
             const noxSend = function() {
                 const m = meta.get(this);
-                if (m) note(m.url, m.headers);
+                if (m) {
+                    meta.delete(this);
+                    note(m.request, m.headers, m.generation);
+                }
                 return send.apply(this, arguments);
             };
             spoofAs(open, noxOpen, 'open');
@@ -1464,38 +1713,79 @@
         }
     })();
 
-    // Rebuild a learned request for one tweet: same query id, features and
-    // field toggles verbatim, with only the id variable swapped.
-    function xqBuildUrl(template, idKey, id) {
-        if (!template) return null;
-        try {
-            const u = new URL(template.url.href);
-            const vars = JSON.parse(u.searchParams.get('variables') || '{}');
-            vars[idKey] = String(id);
-            u.searchParams.set('variables', JSON.stringify(vars));
-            return u;
-        } catch (e) { return null; }
+    function xqAtLimit() {
+        return stats.experimental.stopped || stats.experimental.requests >= XQ.MAX_PER_PAGE;
     }
 
-    const xqGet = url => XQ.nativeFetch(url.href, { method: 'GET', headers: Object.assign({ accept: '*/*' }, XQ.auth), credentials: 'include' })
-        .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
-        .then(t => JSON.parse(t));
+    // Both queries share one request budget. Recheck after each wait because
+    // another in-flight quote may have used the next slot or received a 429.
+    // Undefined means no request was allowed. Null is an empty result.
+    async function xqRequest(query, quotedId, generation) {
+        while (generation === XQ.generation && !xqAtLimit()) {
+            const wait = XQ.lastLaunch + XQ.SPACING_MS - Date.now();
+            if (wait <= 0) break;
+            await new Promise(resolve => setTimeout(resolve, wait));
+            xqSyncAccount();
+        }
+        if (generation !== XQ.generation) return undefined;
+        if (xqAtLimit()) return undefined;
+        const template = XQ[query.slot];
+        if (!template || !XQ.auth) return null;
+        const url = new URL(template.href);
+        const vars = originalParse(url.searchParams.get('variables'));
+        vars[query.idKey] = quotedId;
+        url.searchParams.set('variables', stringify(vars));
+
+        const controller = new AbortController();
+        XQ.controllers.add(controller);
+        const timer = setTimeout(() => controller.abort(), XQ.GIVE_UP_MS);
+        try {
+            XQ.lastLaunch = Date.now();
+            stats.experimental.requests++;
+            if (stats.experimental.requests === XQ.MAX_PER_PAGE) updateQuoteHealth('limit');
+            const response = await XQ.nativeFetch(url.href, {
+                method: 'GET', headers: Object.assign({ accept: '*/*' }, XQ.auth),
+                credentials: 'include', redirect: 'error', signal: controller.signal
+            });
+            if (generation !== XQ.generation) return undefined;
+            if (!response.ok) {
+                if (xqSyncAccount()) return undefined;
+                const status = response.status;
+                if (status === 429) {
+                    stats.experimental.stopped = true;
+                } else if (status >= 400 && status < 500 && XQ[query.slot] === template) {
+                    // Keep the other query, and never delete a newer observation.
+                    XQ[query.slot] = null;
+                    try {
+                        if (localStorage.getItem(query.store) === template.href) localStorage.removeItem(query.store);
+                    } catch (e) {}
+                }
+                const error = new Error('HTTP ' + status);
+                error.status = status;
+                throw error;
+            }
+            const text = await response.text();
+            // A fetch or body reader may complete despite abort(). Check
+            // before JSON.parse, which itself can register pending quotes.
+            if (generation !== XQ.generation || xqSyncAccount()) return undefined;
+            return JSON.parse(text);
+        } finally {
+            XQ.controllers.delete(controller);
+            clearTimeout(timer);
+        }
+    }
 
     // Fallback for a post that comes back empty from TweetResultByRestId.
     // TweetDetail returns a whole conversation; find the one tweet we asked
     // for anywhere in it and normalise it like any other result.
-    function xqDetailFallback(quotedId) {
-        const url = xqBuildUrl(XQ.templateDetail, 'focalTweetId', quotedId);
-        if (!url || !XQ.auth) return Promise.resolve(null);
-        return xqGet(url).then(p => {
-            let found = null;
-            (function walk(o, d) {
-                if (found || !o || typeof o !== 'object' || d > 80) return;
-                if (o.rest_id === quotedId && ((o.legacy && typeof o.legacy === 'object') || (o.tweet && o.tweet.legacy))) { found = o; return; }
-                for (const k in o) walk(o[k], d + 1);
-            })(p, 0);
-            return found ? xqNormalize({ data: { tweetResult: { result: found } } }) : null;
-        }).catch(() => null);
+    function xqFromDetail(payload, quotedId) {
+        let found = null;
+        (function walk(o, d) {
+            if (found || !o || typeof o !== 'object' || d > 80) return;
+            if (o.rest_id === quotedId && ((o.legacy && typeof o.legacy === 'object') || (o.tweet && o.tweet.legacy))) { found = o; return; }
+            for (const k in o) walk(o[k], d + 1);
+        })(payload, 0);
+        return found ? xqNormalize({ data: { tweetResult: { result: found } } }) : null;
     }
 
     // Accept a TweetWithVisibilityResults wrapper or a bare Tweet. Patch first
@@ -1511,67 +1801,128 @@
         return (r && typeof r === 'object' && r.legacy && typeof r.legacy === 'object') ? r : null;
     }
 
-    function xqLaunch(quotedId) {
-        const url = xqBuildUrl(XQ.template, 'tweetId', quotedId);
-        if (!url || !XQ.auth) return;
-        XQ.lastLaunch = Date.now();
-        XQ.fetched++;
+    async function xqLaunch(quotedId) {
+        const generation = XQ.generation;
         XQ.inflight++;
         XQ.inflightIds.add(quotedId);
-        let httpStatus = 0;
-        // Keep the last failure's status and a snippet of what came back, so
-        // the diagnostics can say WHY nothing rendered.
-        const fail = detail => { stats.experimental.lastError = { id: quotedId, status: httpStatus, detail: String(detail).slice(0, 300) }; };
-        XQ.nativeFetch(url.href, { method: 'GET', headers: Object.assign({ accept: '*/*' }, XQ.auth), credentials: 'include' })
-            .then(r => {
-                httpStatus = r.status;
-                if (r.status === 429) { XQ.stopped = true; stats.experimental.stopped = true; }
-                if (!r.ok) {
-                    // A 4xx (other than 429) means the learned request is stale —
-                    // X rotated the query id or feature set. Forget it and wait
-                    // for a fresh observation rather than retrying it forever.
-                    if (r.status >= 400 && r.status !== 429) xqForgetTemplate();
-                    throw new Error('HTTP ' + r.status);
+        const statsXq = stats.experimental;
+        try {
+            const result = await xqRequest(XQ_REST, quotedId, generation);
+            if (result === undefined || generation !== XQ.generation) return;
+            let tw = xqNormalize(result);
+            if (!tw) {
+                statsXq.detailFallbacks++;
+                const detail = await xqRequest(XQ_DETAIL, quotedId, generation);
+                if (detail === undefined || generation !== XQ.generation) return;
+                tw = xqFromDetail(detail, quotedId);
+                if (!tw) statsXq.gone++;
+            }
+            if (generation !== XQ.generation) return;
+            XQ.cache.set(quotedId, tw);
+            if (tw) { statsXq.fetched++; xqCachePut(quotedId, tw); }
+            updateQuoteHealth('success');
+        } catch (e) {
+            if (generation !== XQ.generation || xqSyncAccount()) return;
+            // Parser and network error messages can include private response
+            // text or URLs. Only expose a status or a fixed diagnostic label.
+            const status = e && Number.isInteger(e.status) ? e.status : 0;
+            const detail = status ? 'HTTP ' + status
+                : e && e.name === 'AbortError' ? 'Request timed out'
+                : e && e.name === 'SyntaxError' ? 'Invalid JSON response' : 'Quote request failed';
+            statsXq.lastError = { status, detail };
+            statsXq.failed++;
+            updateQuoteHealth('failed');
+            XQ.cache.set(quotedId, null);
+        } finally {
+            if (generation === XQ.generation) {
+                XQ.inflight--;
+                XQ.inflightIds.delete(quotedId);
+                scheduleQuoteScan(150);
+            }
+        }
+    }
+
+    // Only the active account's cards may survive a reload. Site storage is
+    // shared between sign-ins, so an unowned cache cannot safely be migrated.
+    const XQ_CACHE_PREFIX = 'nox-xq-cache-v4:', XQ_CACHE_TTL = 24 * 60 * 60 * 1000, XQ_CACHE_MAX = 150;
+    let xqCacheKey = null, xqCacheStore = Object.create(null);
+
+    function xqAccountId() {
+        // The numeric public account ID is only a partition hint. Never use
+        // an authentication token as a storage key or log the cookie string.
+        try {
+            const cookies = document.cookie;
+            const pattern = /(?:^|;\s*)twid=([^;]*)/g;
+            const entry = pattern.exec(cookies);
+            if (!entry || pattern.exec(cookies)) return null;
+            const value = decodeURIComponent(entry[1]).replace(/^"(.*)"$/, '$1');
+            const match = /^u=([1-9]\d{0,19})$/.exec(value);
+            return match ? match[1] : null;
+        } catch (e) { return null; }
+    }
+
+    function xqPruneCaches() {
+        try {
+            const keys = [];
+            for (let i = 0; i < localStorage.length; i++) {
+                const key = localStorage.key(i);
+                if (key !== xqCacheKey && /^nox-xq-cache-(?:v[123]|v4:\d+)$/.test(key)) keys.push(key);
+            }
+            for (const key of keys) localStorage.removeItem(key);
+        } catch (e) { /* storage blocked */ }
+    }
+
+    function xqSyncAccount(auth = null) {
+        const account = xqAccountId();
+        // If the public marker is unavailable, keep data in memory only.
+        // A change in already-observed session headers still invalidates it.
+        const changedSession = !account && auth && XQ.auth &&
+            (XQ.auth.authorization !== auth.authorization || XQ.auth['x-csrf-token'] !== auth['x-csrf-token']);
+        if (XQ.account === account && !changedSession) return false;
+        const initial = XQ.account === undefined;
+        XQ.account = account;
+        if (!initial) {
+            XQ.generation++;
+            XQ.auth = null;
+            for (const controller of XQ.controllers) controller.abort();
+            XQ.controllers.clear();
+            XQ.inflight = 0;
+            XQ.inflightIds.clear();
+            XQ.cache.clear();
+            omittedQuotes.clear();
+            clearTimeout(XQ.timer);
+            XQ.timer = 0;
+
+            // A menu can live on document.body and a playing video can outlive
+            // its card in picture-in-picture. Retire both with the old account.
+            for (const close of XQ.openMenus) close();
+            for (const card of document.querySelectorAll('.nox-quoted[data-nox-quoted]')) {
+                const original = XQ.originalCards.get(card);
+                if (!original) continue;
+                for (const video of card.querySelectorAll('video')) {
+                    try {
+                        if (document.pictureInPictureElement === video) document.exitPictureInPicture().catch(() => {});
+                        if (!video.paused) video.pause();
+                    } catch (e) {}
+                    video.removeAttribute('src');
+                    video.removeAttribute('poster');
                 }
-                return r.text();
-            })
-            .then(t => { try { return JSON.parse(t); } catch (e) { fail('non-JSON body: ' + t.slice(0, 120)); throw e; } })
-            // Empty from the first query is common for withheld posts; that is
-            // what the TweetDetail fallback is for. A miss on BOTH is not a
-            // failure of ours: X itself has nothing for that post, i.e. it was
-            // deleted — X's own card says "unavailable" for it too. Counted
-            // apart from real failures so the panel does not cry wolf.
-            .then(p => {
-                const tw = xqNormalize(p);
-                if (tw) return tw;
-                stats.experimental.detailFallbacks++;
-                return xqDetailFallback(quotedId).then(viaDetail => {
-                    if (!viaDetail) stats.experimental.gone++;
-                    return viaDetail;
-                });
-            })
-            .then(tw => {
-                XQ.cache.set(quotedId, tw);
-                if (tw) { stats.experimental.fetched++; xqCachePut(quotedId, tw); }
-            })
-            .catch(e => { fail((e && e.message) || e); XQ.cache.set(quotedId, null); stats.experimental.failed++; })
-            .then(() => { XQ.inflight--; XQ.inflightIds.delete(quotedId); scheduleQuoteScan(150); });
+                card.replaceWith(original);
+            }
+            for (const el of document.querySelectorAll('[data-nox-pending]')) {
+                el.removeAttribute('data-nox-pending');
+                el.textContent = 'This post is unavailable.';
+            }
+            stats.experimental.lastError = null;
+            // Preserve the page-wide request count, spacing and 429 stop.
+            updateQuoteHealth('reset');
+        }
+        xqCacheKey = account ? XQ_CACHE_PREFIX + account : null;
+        xqCacheStore = Object.create(null);
+        xqPruneCaches();
+        xqCacheLoad();
+        return !initial;
     }
-
-    function xqForgetTemplate() {
-        XQ.template = null;
-        XQ.templateDetail = null;
-        try { localStorage.removeItem(XQ_TEMPLATE_KEY); localStorage.removeItem(XQ_TEMPLATE_DETAIL_KEY); } catch (e) {}
-    }
-
-    // Resolved quotes survive a reload. Without this, every refresh re-fetches
-    // the same posts, and a few refreshes in a row is exactly the request burst
-    // that trips X's rate limit. Only the fields the card renders are kept, so
-    // the store stays small. Posts are immutable enough that a day is safe.
-    // "-v2" added verification + date; "-v3" keeps the entity ranges that make
-    // hashtags, mentions and URLs clickable. Older entries are left behind.
-    const XQ_CACHE_KEY = 'nox-xq-cache-v3', XQ_CACHE_TTL = 24 * 60 * 60 * 1000, XQ_CACHE_MAX = 150;
-    let xqCacheStore = null;
 
     function xqSlim(tw) {
         const u = tw.core && tw.core.user_results && tw.core.user_results.result;
@@ -1601,43 +1952,83 @@
     }
 
     function xqCacheLoad() {
+        if (!xqCacheKey) return;
         try {
-            const raw = localStorage.getItem(XQ_CACHE_KEY);
-            if (!raw) return;
-            const obj = JSON.parse(raw), now = Date.now();
-            for (const id in obj) {
-                if (now - obj[id].t > XQ_CACHE_TTL) { delete obj[id]; continue; }
+            const raw = localStorage.getItem(xqCacheKey);
+            if (raw === null) return;
+            // This is local data, not a page response. Keep it out of the
+            // global JSON hook and validate entries independently.
+            let obj;
+            try { obj = originalParse(raw); } catch (e) { /* invalid cache */ }
+            if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+                localStorage.removeItem(xqCacheKey);
+                return;
+            }
+            const now = Date.now(), allIds = Object.keys(obj);
+            const ids = allIds.filter(id => {
+                const entry = obj[id];
+                return xqValidId(id) && entry && Number.isFinite(entry.t)
+                    && entry.t <= now && now - entry.t <= XQ_CACHE_TTL
+                    && entry.v && entry.v.legacy && typeof entry.v.legacy === 'object' && !Array.isArray(entry.v.legacy)
+                    && (!entry.v.rest_id || entry.v.rest_id === id);
+            });
+            ids.sort((a, b) => obj[b].t - obj[a].t);
+            for (const id of ids.slice(0, XQ_CACHE_MAX)) {
+                xqCacheStore[id] = obj[id];
                 XQ.cache.set(id, obj[id].v);
             }
-            xqCacheStore = obj;
-        } catch (e) { xqCacheStore = null; }
+            if (ids.length !== allIds.length || ids.length > XQ_CACHE_MAX) xqCacheSave();
+        } catch (e) { /* storage blocked */ }
+    }
+
+    function xqCacheSave() {
+        if (!xqCacheKey) return;
+        try {
+            if (Object.keys(xqCacheStore).length) localStorage.setItem(xqCacheKey, stringify(xqCacheStore));
+            else localStorage.removeItem(xqCacheKey);
+        } catch (e) { /* quota or blocked storage: the in-memory cache still works */ }
     }
 
     function xqCachePut(id, tw) {
+        if (!xqCacheKey) return;
         try {
-            if (!xqCacheStore) xqCacheStore = {};
             xqCacheStore[id] = { t: Date.now(), v: xqSlim(tw) };
             const ids = Object.keys(xqCacheStore);
             if (ids.length > XQ_CACHE_MAX) {
                 ids.sort((a, b) => xqCacheStore[a].t - xqCacheStore[b].t);
                 for (const k of ids.slice(0, ids.length - XQ_CACHE_MAX)) delete xqCacheStore[k];
             }
-            localStorage.setItem(XQ_CACHE_KEY, JSON.stringify(xqCacheStore));
-        } catch (e) { /* quota or blocked storage: the in-memory cache still works */ }
+            xqCacheSave();
+        } catch (e) { /* skip malformed entries */ }
     }
 
-    // Reuse templates learned on an earlier load. Auth is deliberately NOT
-    // restored here; it is re-learned from the GraphQL calls X makes on every
-    // page load, so no credential is ever stored.
+    // Validate each saved template independently, including older, unsanitized
+    // entries. A broken entry must not prevent loading the other one or the cache.
     (function restoreXqTemplate() {
-        if (!experimentalQuotes) return;
+        if (!experimentalQuotes) {
+            xqPruneCaches();
+            return;
+        }
+        for (const q of XQ_QUERIES) {
+            try {
+                const saved = localStorage.getItem(q.store);
+                if (saved === null) continue;
+                const template = xqTemplate(xqGraphql(saved), q);
+                XQ[q.slot] = template;
+                if (!template) localStorage.removeItem(q.store);
+                else if (template.href !== saved) localStorage.setItem(q.store, template.href);
+            } catch (e) {}
+        }
+        xqSyncAccount();
+        const refresh = () => xqSyncAccount();
+        window.addEventListener('focus', refresh);
+        window.addEventListener('pageshow', refresh);
+        document.addEventListener('visibilitychange', refresh);
         try {
-            const saved = localStorage.getItem(XQ_TEMPLATE_KEY);
-            if (saved && /\/graphql\/[^/]+\/TweetResultByRestId\b/.test(saved)) XQ.template = { url: new URL(saved) };
-            const savedDetail = localStorage.getItem(XQ_TEMPLATE_DETAIL_KEY);
-            if (savedDetail && /\/graphql\/[^/]+\/TweetDetail\b/.test(savedDetail)) XQ.templateDetail = { url: new URL(savedDetail) };
-            xqCacheLoad();
-        } catch (e) {}
+            window.cookieStore?.addEventListener('change', e => {
+                if (e.changed.some(c => c.name === 'twid') || e.deleted.some(c => c.name === 'twid')) refresh();
+            });
+        } catch (e) { /* cookie change events are optional */ }
     })();
 
     // Innermost element whose text is the "unavailable" notice.
@@ -1660,7 +2051,6 @@
     function xqMarkLoading(article, info) {
         const el = xqFindUnavailable(article);
         if (!el) return;
-        if (!info.since) info.since = Date.now();
         el.textContent = XQ.LOADING_TEXT;
         el.setAttribute('data-nox-pending', info.quotedId);
     }
@@ -1693,6 +2083,17 @@
         return XQ_MONTHS[t.getMonth()] + ' ' + t.getDate();
     }
 
+    // A cached card is no more trusted than a fresh one. Build internal links
+    // from path-safe names and IDs and only load avatars from X's image hosts.
+    function xqHandle(value) {
+        return typeof value === 'string' && /^[A-Za-z0-9_]{1,32}$/.test(value) ? value : '';
+    }
+
+    function xqAvatar(user) {
+        const url = user && user.avatar && user.avatar.image_url;
+        return typeof url === 'string' && /^https:\/\/(?:pbs|abs)\.twimg\.com\//.test(url) ? url : '';
+    }
+
     // Name / @handle link to the author's profile; the class is applied by the caller.
     function xqProfileLink(text, href, cls) {
         const a = document.createElement('a');
@@ -1708,11 +2109,18 @@
     // in code points, so the text is indexed by code point, not UTF-16 unit —
     // an emoji before a hashtag must not shift it.
     function xqLink(text, href, external) {
+        if (external) {
+            try {
+                const url = new URL(href);
+                if (!/^https?:$/.test(url.protocol) || url.username || url.password) return document.createTextNode(text);
+                href = url.href;
+            } catch (e) { return document.createTextNode(text); }
+        }
         const a = document.createElement('a');
         a.className = 'nqx-link';
         a.href = href;
         a.textContent = text;
-        if (external) { a.target = '_blank'; a.rel = 'noopener nofollow'; }
+        if (external) { a.target = '_blank'; a.rel = 'noopener nofollow'; a.referrerPolicy = 'no-referrer'; }
         // The text block opens the post on click; a link inside it must not also do that.
         a.addEventListener('click', e => e.stopPropagation());
         return a;
@@ -1729,7 +2137,8 @@
         const addR = (list, make) => { for (const e of (list || [])) if (e && Array.isArray(e.indices) && e.indices.length === 2) spans.push({ s: e.indices[0], t: e.indices[1], make: () => make(e) }); };
         addR(en.hashtags, e => xqLink('#' + e.text, '/hashtag/' + encodeURIComponent(e.text)));
         addR(en.symbols, e => xqLink('$' + e.text, '/search?q=%24' + encodeURIComponent(e.text)));
-        addR(en.user_mentions, e => xqLink('@' + e.screen_name, '/' + e.screen_name));
+        addR(en.user_mentions, e => xqHandle(e.screen_name)
+            ? xqLink('@' + e.screen_name, '/' + e.screen_name) : document.createTextNode('@' + e.screen_name));
         addR(en.urls, e => xqLink(e.display_url || e.expanded_url || e.url, e.expanded_url || e.url, true));
         for (const m of (en.media || [])) if (m && Array.isArray(m.indices) && m.indices.length === 2) spans.push({ s: m.indices[0], t: m.indices[1], make: null });
         spans.sort((a, b) => a.s - b.s);
@@ -1778,11 +2187,11 @@
         // Who made it: the source author when the GIF was reposted, else the post's author.
         const src = media.source_user_results && media.source_user_results.result;
         const u = src || (tweet.core && tweet.core.user_results && tweet.core.user_results.result);
-        const uc = u && u.core, av = u && u.avatar && u.avatar.image_url;
+        const uc = u && u.core, av = xqAvatar(u);
         const verified = !!(u && (u.is_blue_verified || (u.verification && u.verification.verified)));
-        if (u && uc && uc.screen_name) {
+        if (uc && xqHandle(uc.screen_name)) {
             const link = document.createElement('a'); link.className = 'nqx-gif-who';
-            link.href = (src && media.source_status_id_str) ? '/' + uc.screen_name + '/status/' + media.source_status_id_str : '/' + uc.screen_name;
+            link.href = (src && xqValidId(media.source_status_id_str)) ? '/' + uc.screen_name + '/status/' + media.source_status_id_str : '/' + uc.screen_name;
             if (av) { const im = document.createElement('img'); im.alt = ''; im.src = av; link.appendChild(im); }
             if (uc.name) { const n = document.createElement('span'); n.textContent = uc.name; link.appendChild(n); }
             if (verified) link.appendChild(xqIcon('check', 14));
@@ -1909,7 +2318,7 @@
         // Layout per X: the running time, then avatar + name as one link with a
         // rounded-rectangle hover, leading to the original post.
         const src = media.source_user_results && media.source_user_results.result;
-        const srcCore = src && src.core, srcAv = src && src.avatar && src.avatar.image_url;
+        const srcCore = src && src.core, srcAv = xqAvatar(src);
         const attrib = document.createElement('div');
         attrib.className = 'nqx-attrib';
         const attribTime = document.createElement('span'); attribTime.className = 'nqx-attrib-time'; attribTime.textContent = '0:00';
@@ -1919,7 +2328,7 @@
         if (srcCore || srcAv) {
             const attribLink = document.createElement('a');
             attribLink.className = 'nqx-attrib-link';
-            attribLink.href = (srcCore && srcCore.screen_name && media.source_status_id_str) ? '/' + srcCore.screen_name + '/status/' + media.source_status_id_str : '#';
+            attribLink.href = (srcCore && xqHandle(srcCore.screen_name) && xqValidId(media.source_status_id_str)) ? '/' + srcCore.screen_name + '/status/' + media.source_status_id_str : '#';
             if (srcAv) { const ai = document.createElement('img'); ai.alt = ''; ai.src = srcAv; attribLink.appendChild(ai); }
             if (srcCore && srcCore.name) { const an = document.createElement('span'); an.className = 'nqx-attrib-name'; an.textContent = srcCore.name; attribLink.appendChild(an); }
             // X's badge after the name, only while the bar is hidden (the unhovered
@@ -2078,6 +2487,7 @@
         };
         const onScroll = () => placePop();     // follow the gear instead of closing, so it stays usable
         const closePop = () => {
+            XQ.openMenus.delete(closePop);
             pop.classList.remove('nqx-open');
             pop.remove();
             document.removeEventListener('click', onDocClick);
@@ -2086,11 +2496,13 @@
             if (!v.paused && wrap.classList.contains('nqx-playing')) { clearTimeout(idle); idle = setTimeout(hide, 2500); }
         };
         const openPop = () => {
+            XQ.openMenus.add(closePop);
             (document.fullscreenElement === wrap ? wrap : document.body).appendChild(pop);
             menuMain();
             pop.classList.add('nqx-open');
             placePop();
             setTimeout(() => {
+                if (!XQ.openMenus.has(closePop)) return;
                 document.addEventListener('click', onDocClick);
                 window.addEventListener('scroll', onScroll, true);
             }, 0);
@@ -2109,7 +2521,7 @@
             if (document.fullscreenElement === wrap) document.exitFullscreen().catch(() => {});
             else wrap.requestFullscreen().catch(() => {});
         });
-        document.addEventListener('fullscreenchange', () => wrap.classList.toggle('nqx-fs', document.fullscreenElement === wrap));
+        wrap.addEventListener('fullscreenchange', () => wrap.classList.toggle('nqx-fs', document.fullscreenElement === wrap));
 
         // Show the bar on hover, keep it while paused, fade it when playing and idle.
         // Idle + playing is when the original-poster attribution stands in for it.
@@ -2181,8 +2593,8 @@
         const user = tweet.core && tweet.core.user_results && tweet.core.user_results.result;
         const uc = user && user.core, ul = user && user.legacy;
         const name = (uc && uc.name) || (ul && ul.name) || '';
-        const screen = (uc && uc.screen_name) || (ul && ul.screen_name) || '';
-        const avatar = user && user.avatar && user.avatar.image_url;
+        const screen = xqHandle(uc && uc.screen_name) || xqHandle(ul && ul.screen_name);
+        const avatar = xqAvatar(user);
         // Any X-hosted media. A video's media_url_https is its poster frame.
         const media = (mediaOf(tweet) || [])
             .find(m => m && /^(photo|video|animated_gif)$/.test(m.type) && /^https:\/\/pbs\.twimg\.com\//.test(m.media_url_https || ''));
@@ -2190,8 +2602,7 @@
         const mp4 = kind === 'photo' ? null : xqBestMp4(media);
         // X hides the media link from a post's text; the bare t.co is not content.
         // (The media range is dropped while building the text, below.)
-        const path = screen ? '/' + screen + '/status/' + info.quotedId
-            : (info.quotedPath && !/^https?:\/\/t\.co\//.test(info.quotedPath) ? info.quotedPath : '/i/status/' + info.quotedId);
+        const path = '/' + (screen || 'i') + '/status/' + info.quotedId;
 
         const el = document.createElement('div');
         el.className = 'nox-quoted';
@@ -2281,6 +2692,7 @@
 
         // No footer label: X's card has none. The card is identifiable by its
         // data-nox-quoted attribute.
+        XQ.originalCards.set(el, card);
         card.replaceWith(el);
         stats.experimental.rendered++;
     }
@@ -2295,7 +2707,7 @@
     // card has to be put back each time. Only unfinished work keeps the poll
     // alive; otherwise the MutationObserver wakes it on the next DOM change.
     function xqScan() {
-        if (!experimentalQuotes || !document.body || omittedQuotes.size === 0) return;
+        if (!experimentalQuotes || !document.body || omittedQuotes.size === 0 || xqSyncAccount()) return;
         let wait = 0;
         const now = Date.now();
         for (const [parentId, info] of Array.from(omittedQuotes)) {
@@ -2307,32 +2719,38 @@
             const articles = new Set();
             for (const a of anchors) { const art = a.closest('article[data-testid="tweet"]'); if (art) articles.add(art); }
             if (!articles.size) continue;
+            // A timeline can buffer posts long before their article exists.
+            // Only start the waiting window after the first mounted article.
+            if (info.since === null) info.since = now;
             const giveUp = now - info.since > XQ.GIVE_UP_MS;
             const cached = XQ.cache.get(info.quotedId);
             if (cached === undefined) {
-                if (!XQ.template || !XQ.auth) {
-                    // Not ready yet (auth arrives with X's first GraphQL call).
-                    // Give up rather than sit on "Loading…" forever if it never does.
-                    if (giveUp) { for (const art of articles) xqRestoreNotice(art, info); omittedQuotes.delete(parentId); }
-                    else wait = wait || 600;
-                    continue;
-                }
-                for (const art of articles) xqMarkLoading(art, info);
-                // Stopped (429) or over the per-page cap: nothing more will be
-                // fetched this load, so put X's own text back instead of leaving
-                // a loading label that will never resolve.
-                if (XQ.stopped || XQ.fetched >= XQ.MAX_PER_PAGE || giveUp) {
+                // A request that used the last slot can still succeed. Let it
+                // settle before restoring the notice for the remaining quotes.
+                if (XQ.inflightIds.has(info.quotedId) && !giveUp) { wait = wait || XQ.SPACING_MS; continue; }
+                if (xqAtLimit() || giveUp) {
+                    if (!xqAtLimit() && !XQ.inflightIds.has(info.quotedId)) {
+                        // No usable request became available within the page's
+                        // wait window. A missing result is not proof of deletion.
+                        stats.experimental.failed++;
+                        stats.experimental.lastError = { status: 0, detail: 'Quote lookup did not start in time' };
+                        updateQuoteHealth('failed');
+                    }
                     for (const art of articles) xqRestoreNotice(art, info);
                     omittedQuotes.delete(parentId);
                     continue;
                 }
-                if (XQ.inflightIds.has(info.quotedId)) { wait = wait || XQ.SPACING_MS; continue; }   // already being fetched
+                if (!XQ.template || !XQ.auth) {
+                    wait = wait || 600;
+                    continue;
+                }
+                for (const art of articles) xqMarkLoading(art, info);
                 const since = now - XQ.lastLaunch;
                 if (XQ.inflight < XQ.MAX_INFLIGHT && since >= XQ.SPACING_MS) { xqLaunch(info.quotedId); wait = XQ.SPACING_MS; }
                 else wait = wait || Math.max(50, XQ.SPACING_MS - since);
                 continue;
             }
-            if (!cached) {                                              // both queries empty: gone for good
+            if (!cached) {                                              // empty result or failed request
                 for (const art of articles) xqRestoreNotice(art, info);
                 omittedQuotes.delete(parentId);
                 continue;
@@ -2343,8 +2761,23 @@
             for (const art of articles) {
                 if (art.querySelector('.nox-quoted[data-nox-quoted="' + info.quotedId + '"]')) continue;   // already done
                 const target = xqFindTarget(art, info.quotedId);
-                if (target) xqRender(art, target, info, cached);
-                else if (!giveUp) wait = wait || 600;                  // card not painted yet
+                if (target) {
+                    try { xqRender(art, target, info, cached); }
+                    catch (e) {
+                        // One malformed card must not interrupt every later article.
+                        XQ.cache.set(info.quotedId, null);
+                        if (hasOwn.call(xqCacheStore, info.quotedId)) {
+                            delete xqCacheStore[info.quotedId];
+                            xqCacheSave();
+                        }
+                        stats.experimental.failed++;
+                        stats.experimental.lastError = { status: 0, detail: 'Invalid quote card' };
+                        updateQuoteHealth('failed');
+                        for (const item of articles) xqRestoreNotice(item, info);
+                        omittedQuotes.delete(parentId);
+                        break;
+                    }
+                } else if (!giveUp) wait = wait || 600;                  // card not painted yet
             }
         }
         if (wait) scheduleQuoteScan(wait);

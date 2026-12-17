@@ -328,7 +328,7 @@ test('a frozen legacy object keeps its blur flag without breaking the sibling in
   env.window.__INITIAL_STATE__ = post;
   assert.equal(post.tweet.legacy.possibly_sensitive, true);
   assert.equal(post.media_visibility_results.blurred_image_interstitial, undefined);
-  assert.equal(diagnostics(env).status, 'ACTIVE');
+  assert.equal(diagnostics(env).status, 'DEGRADED');
   assert.deepEqual(diagnostics(env).blur, { possiblySensitive: 0, displaySetting: 0 });
 });
 
@@ -348,6 +348,14 @@ test('the live permalink shape clears the age interstitial and the View blur in 
 // Experimental quote resolution (experimental branch). X withholds a quoted
 // post from a timeline as "quoted_status_result": {} but keeps its id.
 const XQ_PARENT = '1000000000000000001', XQ_QUOTED = '1000000000000000002';
+const TEST_ACCOUNT = '10001';
+const ACCOUNT_CACHE = 'nox-xq-cache-v4:' + TEST_ACCOUNT;
+function setAccount(w, id) {
+  w.document.cookie = 'twid=u%3D' + id + '; path=/';
+}
+function accountBrowser(t, before) {
+  return browser(t, w => { setAccount(w, TEST_ACCOUNT); before(w); });
+}
 const omittedQuotePayload = () => ({
   data: { tweetResult: { result: { __typename: 'Tweet', rest_id: XQ_PARENT,
     legacy: { full_text: 'parent text', quoted_status_id_str: XQ_QUOTED,
@@ -405,7 +413,7 @@ function mockFetch(w, { status = 200, emptyFromRest = false, delay = 0, video = 
   w.fetch = async function(input, init) {
     if (this !== w) throw new TypeError("Failed to execute 'fetch' on 'Window': Illegal invocation");
     const url = typeof input === 'string' ? input : input.url;
-    calls.push({ url, headers: init && init.headers, credentials: init && init.credentials });
+    calls.push({ url, headers: init && init.headers, credentials: init && init.credentials, redirect: init && init.redirect });
     if (delay) await new Promise(r => setTimeout(r, delay));
     const id = (/[?&]variables=([^&]+)/.exec(url) || [])[1];
     const vars = id ? JSON.parse(decodeURIComponent(id)) : {};
@@ -471,6 +479,7 @@ test('learns the request from the page, fetches the withheld quote with only twe
   assert.equal(vars.tweetId, XQ_QUOTED); assert.equal(vars.withCommunity, false);      // other variables preserved
   assert.match(decodeURIComponent(resolverCall.url), /"a":true/);                        // features preserved verbatim
   assert.equal(resolverCall.credentials, 'include');
+  assert.equal(resolverCall.redirect, 'error');
   assert.equal(resolverCall.headers.authorization, 'Bearer AAAA');
   assert.equal(resolverCall.headers['x-csrf-token'], 'ct0value');
 
@@ -556,6 +565,7 @@ test('falls back to TweetDetail when TweetResultByRestId returns empty, swapping
   assert.match(decodeURIComponent(detail.url), /"d":true/);              // features preserved verbatim
   assert.equal(detail.headers.authorization, 'Bearer AAAA');
   assert.equal(detail.credentials, 'include');
+  assert.equal(detail.redirect, 'error');
 
   const card = article.querySelector('.nox-quoted');
   assert.ok(card, 'card rendered from the fallback result');
@@ -754,20 +764,20 @@ test('a 429 un-sticks every remaining quote instead of leaving "Loading…" fore
 
 test('a resolved quote is cached across loads, so a refresh renders it with no new request', async t => {
   let calls;
-  const first = browser(t, w => { calls = mockFetch(w); });
+  const first = accountBrowser(t, w => { calls = mockFetch(w); });
   await seedTemplate(first.window);
   first.window.__INITIAL_STATE__ = omittedQuotePayload();
   renderQuotedArticle(first);
   await new Promise(r => setTimeout(r, 900));
   assert.ok(first.document.querySelector('.nox-quoted'));
-  const stored = JSON.parse(first.window.localStorage.getItem('nox-xq-cache-v3'));
+  const stored = JSON.parse(first.window.localStorage.getItem(ACCOUNT_CACHE));
   assert.ok(stored[XQ_QUOTED] && typeof stored[XQ_QUOTED].t === 'number');
   assert.match(stored[XQ_QUOTED].v.legacy.full_text, /^hello/);
   assert.equal(stored[XQ_QUOTED].v.core.user_results.result.core.screen_name, 'quoted');
   assert.equal(stored[XQ_QUOTED].v.views, undefined, 'only what the card renders is kept');
 
   let calls2;
-  const second = browser(t, w => { calls2 = mockFetch(w); w.localStorage.setItem('nox-xq-cache-v3', first.window.localStorage.getItem('nox-xq-cache-v3')); });
+  const second = accountBrowser(t, w => { calls2 = mockFetch(w); w.localStorage.setItem(ACCOUNT_CACHE, first.window.localStorage.getItem(ACCOUNT_CACHE)); });
   second.window.__INITIAL_STATE__ = omittedQuotePayload();
   const art = renderQuotedArticle(second);
   await new Promise(r => setTimeout(r, 600));
@@ -781,15 +791,16 @@ test('a resolved quote is cached across loads, so a refresh renders it with no n
 
 test('a resolved quote is not forgotten when its article is in the DOM before its card is painted (the race that missed random posts)', async t => {
   let calls;
-  const first = browser(t, w => { calls = mockFetch(w); });
+  const first = accountBrowser(t, w => { calls = mockFetch(w); });
   await seedTemplate(first.window);
   first.window.__INITIAL_STATE__ = omittedQuotePayload();
   renderQuotedArticle(first);
   await new Promise(r => setTimeout(r, 900));
-  const cached = first.window.localStorage.getItem('nox-xq-cache-v3');
+  const cached = first.window.localStorage.getItem(ACCOUNT_CACHE);
+  assert.ok(cached);
 
   // Next load: the article shell renders first, X's quote card paints a moment later.
-  const second = browser(t, w => { w.localStorage.setItem('nox-xq-cache-v3', cached); });
+  const second = accountBrowser(t, w => { w.localStorage.setItem(ACCOUNT_CACHE, cached); });
   second.window.__INITIAL_STATE__ = omittedQuotePayload();
   const a = second.document.createElement('article'); a.setAttribute('data-testid', 'tweet');
   a.innerHTML = `<a href="/parent/status/${XQ_PARENT}">now</a><div><div>parent text</div></div>`;   // no quote card yet
@@ -834,7 +845,7 @@ test('a verified account gets the blue badge right after the name, on a fresh fe
   const verifiedPayload = () => { const p = quotedTweetPayload(); const u = p.data.tweetResult.result.tweet.core.user_results.result;
     u.is_blue_verified = true; u.verification = { verified: true, verified_type: 'Blue' }; p.data.tweetResult.result.tweet.legacy.created_at = new Date(Date.now() - 2 * 36e5).toISOString(); return p; };
   let calls;
-  const first = browser(t, w => {
+  const first = accountBrowser(t, w => {
     calls = [];
     w.fetch = async function(input, init) {
       if (this !== w) throw new TypeError('Illegal invocation');
@@ -854,7 +865,7 @@ test('a verified account gets the blue badge right after the name, on a fresh fe
   assert.equal(card1.querySelector('.nqx-when').textContent, ' · 2h');
 
   // And from the cache on the next load: verification must survive the slimming.
-  const second = browser(t, w => { w.localStorage.setItem('nox-xq-cache-v3', first.window.localStorage.getItem('nox-xq-cache-v3')); });
+  const second = accountBrowser(t, w => { w.localStorage.setItem(ACCOUNT_CACHE, first.window.localStorage.getItem(ACCOUNT_CACHE)); });
   second.window.__INITIAL_STATE__ = omittedQuotePayload();
   renderQuotedArticle(second);
   await new Promise(r => setTimeout(r, 900));
@@ -939,7 +950,7 @@ test('#hashtags, @mentions and URLs in the repost text are real links, located b
     const url = typeof input === 'string' ? input : input.url;
     return new w.Response(decodeURIComponent(url).includes(XQ_QUOTED) ? JSON.stringify(p()) : '{}');
   }; };
-  const first = browser(t, w => serve(w, payload));
+  const first = accountBrowser(t, w => serve(w, payload));
   await seedTemplate(first.window);
   first.window.__INITIAL_STATE__ = omittedQuotePayload();
   renderQuotedArticle(first);
@@ -962,7 +973,7 @@ test('#hashtags, @mentions and URLs in the repost text are real links, located b
   assert.equal(ev(tx).defaultPrevented, true);
 
   // From the cache too: the entity ranges survive slimming.
-  const second = browser(t, w => { w.localStorage.setItem('nox-xq-cache-v3', first.window.localStorage.getItem('nox-xq-cache-v3')); });
+  const second = accountBrowser(t, w => { w.localStorage.setItem(ACCOUNT_CACHE, first.window.localStorage.getItem(ACCOUNT_CACHE)); });
   second.window.__INITIAL_STATE__ = omittedQuotePayload();
   renderQuotedArticle(second);
   await new Promise(r => setTimeout(r, 900));
@@ -1132,7 +1143,7 @@ test('reports whether an initial-state object was observed independently of hook
   const env = browser(t);
   assert.equal(Object.hasOwn(env.window, '__INITIAL_STATE__'), true);
   const startup = diagnostics(env);
-  assert.equal(startup.status, 'ACTIVE');
+  assert.equal(startup.status, 'WAITING');
   assert.deepEqual(startup.observed, { initialStateObject: false, knownFlags: false });
 
   env.window.__INITIAL_STATE__ = { unrelated: true };
@@ -1151,8 +1162,9 @@ test('the diagnostics panel updates itself while open, shows what explains a mis
   dot.click();
   assert.equal(dot.getAttribute('aria-expanded'), 'true');
   assert.equal(panel.hidden, false);
-  assert.deepEqual(labels(), ['Status', 'Media warnings removed', 'Content blur cleared', 'Quoted posts', 'Last error']);
-  assert.deepEqual(values(), ['Active', '0', '0', '0 seen · 0 shown', 'None']);
+  assert.deepEqual(labels(), ['Status', 'Media warnings removed', 'Content blur cleared', 'Quoted posts',
+    'Write failures', 'Walks over budget', 'Walk performance', 'Last error']);
+  assert.deepEqual(values(), ['Waiting', '0', '0', '0 seen · 0 shown', '0', '0', '0 walks · 0 slow · 0 ms max', 'None']);
   assert.equal(Array.from(panel.querySelectorAll('button')).some(b => b.textContent === 'Refresh'), false, 'no Refresh button: it updates itself');
 
   // Changes are picked up without any click.
@@ -1161,6 +1173,8 @@ test('the diagnostics panel updates itself while open, shows what explains a mis
   env.window.JSON.parse(warning);                                 // one media warning removed
   await new Promise(r => setTimeout(r, 600));
   assert.equal(values()[1], '1', 'media warnings update live');
+  assert.equal(values()[0], 'Active');
+  assert.match(values()[6], /[1-9]\d* walks? · \d+ slow/);
   assert.equal(values()[3], '1 seen · 0 shown');
 
   // Escape closes, focus returns to the dot, and the live updates stop.
@@ -1386,7 +1400,7 @@ test('records frozen properties, throwing getters and discarded writes without b
   const stats = diagnostics(env);
   assert.equal(stats.failed[FLAG], 3);
   assert.equal(stats.changed[FLAG], 1);
-  assert.equal(stats.status, 'ACTIVE');
+  assert.equal(stats.status, 'DEGRADED');
 });
 
 test('skips DOM nodes, browser globals and throwing unrelated getters', t => {
@@ -1715,7 +1729,10 @@ test('a full walk is cut off at its node budget, and the cut is counted instead 
   assert.equal(beyond[FLAG], true);
   assert.deepEqual(lastRow(env, 'walks over budget:'), { media: 0, full: 1 });
   assert.equal(diagnostics(env).found[FLAG], 0);
-  assert.equal(diagnostics(env).status, 'ACTIVE');   // a limit reached, not an error
+  assert.equal(diagnostics(env).status, 'DEGRADED');
+  const perf = lastRow(env, 'walk performance:').full;
+  assert.equal(perf.budgetStops, 1);
+  assert.equal(perf.nodes, 200000);
 });
 
 test('the media-only sweep keeps its own budget, and is counted the same way', async t => {
@@ -1727,6 +1744,10 @@ test('the media-only sweep keeps its own budget, and is counted the same way', a
   await response.json();
   assert.equal('sensitive_media_warning' in deepMediaOf(response.data.post), true);   // never reached before the cut
   assert.deepEqual(lastRow(env, 'walks over budget:'), { media: 1, full: 0 });
+  assert.equal(diagnostics(env).status, 'DEGRADED');
+  const perf = lastRow(env, 'walk performance:').media;
+  assert.equal(perf.budgetStops, 1);
+  assert.equal(perf.nodes, 50000);
 });
 
 test('puts the __INITIAL_STATE__ accessor back when page code replaces or deletes it, patching what the replacement holds', async t => {
@@ -1792,4 +1813,476 @@ test('keeps the newest related keys when the list is full, so a later rename sti
   const keys = JSON.parse(env.window.localStorage.getItem('nox-related-keys-v1'));
   assert.equal(keys.length, 200);
   assert.deepEqual([keys[0], keys[199]], ['age_probe_5', 'age_probe_204']);
+});
+
+// ---- 2.5.3: health, privacy and bounded performance measurements ------------
+test('health moves from waiting to active, degraded and error, with independent recovery', async t => {
+  const env = browser(t), w = env.window;
+  const dot = () => env.document.getElementById('nox-indicator');
+  const state = (value, label) => {
+    assert.equal(dot().dataset.state, value);
+    assert.equal(diagnostics(env).status, label);
+    assert.match(dot().getAttribute('aria-label'), new RegExp(label, 'i'));
+  };
+  state('waiting', 'WAITING');
+  w.__INITIAL_STATE__ = { unrelated: true };
+  state('waiting', 'WAITING');
+  w.__INITIAL_STATE__ = { [FLAG]: false }; // already at desired value
+  state('ok', 'ACTIVE');
+  w.__INITIAL_STATE__ = Object.freeze({ [FLAG]: true });
+  state('warn', 'DEGRADED');
+  w.__INITIAL_STATE__ = { unrelated: true };
+  dot().remove();
+  await settle();
+  state('warn', 'DEGRADED');
+  w.__INITIAL_STATE__ = new Proxy({}, { ownKeys() { throw Error('walk failed'); } });
+  state('err', 'ERROR');
+  w.__INITIAL_STATE__ = { unrelated: true };
+  state('err', 'ERROR');
+  w.__INITIAL_STATE__ = { [FLAG]: false };
+  state('ok', 'ACTIVE');
+  const history = diagnostics(env);
+  assert.equal(history.failed[FLAG], 1);
+  assert.equal(history.errors, 1);
+});
+
+test('copy diagnostics exports only the approved numeric fields, version and health', async t => {
+  let copied;
+  const env = accountBrowser(t, w => {
+    Object.defineProperty(w.navigator, 'clipboard', { value: { writeText: async s => { copied = s; } } });
+    w.GM_info = { script: { version: 'https://private.example/secret' } };
+  });
+  env.window.__INITIAL_STATE__ = { [FLAG]: false, private_age_key: 'secret-value' };
+  env.window.__INITIAL_STATE__ = new Proxy({}, { ownKeys() { throw Error('secret-error'); } });
+  env.document.getElementById('nox-indicator').click();
+  env.document.getElementById('nox-copy-diagnostics').click();
+  await settle();
+  const report = JSON.parse(copied);
+  assert.deepEqual(Object.keys(report).sort(), ['version', 'status', 'errors', 'writeFailures', 'walksOverBudget',
+    'mediaWarningsRemoved', 'contentBlurCleared', 'quoteRequests', 'quotesSeen', 'quotesShown', 'quotesUnavailable',
+    'quoteFailures', 'walks', 'slowWalks', 'maxWalkMs'].sort());
+  assert.equal(report.status, 'ERROR');
+  assert.equal(report.version, 'unknown');
+  for (const [key, value] of Object.entries(report)) {
+    if (!['version', 'status'].includes(key)) assert.ok(Number.isFinite(value), key);
+  }
+  assert.equal(report.errors, 1);
+  assert.doesNotMatch(copied, /private|secret|10001|twid|https?:/i);
+  assert.equal(env.logs.flat().includes('secret-value'), false);
+});
+
+test('a denied clipboard leaves a selectable local diagnostic summary', async t => {
+  const env = browser(t, w => {
+    Object.defineProperty(w.navigator, 'clipboard', { value: { writeText: async () => { throw Error('denied'); } } });
+  });
+  env.document.getElementById('nox-indicator').click();
+  env.document.getElementById('nox-copy-diagnostics').click();
+  await settle();
+  const area = env.document.getElementById('nox-report');
+  assert.ok(area.readOnly && !area.hidden);
+  assert.equal(JSON.parse(area.value).status, 'WAITING');
+  assert.equal(area.selectionEnd - area.selectionStart, area.value.length);
+});
+
+test('performance snapshots count distinct objects and slow walks without retaining live counters', t => {
+  const env = browser(t), w = env.window;
+  const times = [10, 60, 80, 82.125, 100, 99];
+  Object.defineProperty(w.performance, 'now', { value: () => times.shift() });
+  const shared = {}, root = { a: shared, b: shared };
+  root.self = root;
+  w.__INITIAL_STATE__ = root;
+  const first = lastRow(env, 'walk performance:');
+  const original = env.logs.findLast(r => r[0] === 'walk performance:')[1];
+  assert.deepEqual(first.full, { walks: 1, nodes: 2, totalMs: 50, lastMs: 50, maxMs: 50, slowWalks: 1, budgetStops: 0 });
+  assert.equal(first.media.walks, 0);
+  w.__INITIAL_STATE__ = {};
+  w.__INITIAL_STATE__ = {};
+  const latest = lastRow(env, 'walk performance:');
+  assert.deepEqual(latest.full, { walks: 3, nodes: 4, totalMs: 52.13, lastMs: 0, maxMs: 50, slowWalks: 1, budgetStops: 0 });
+  assert.deepEqual(plain(original), first);
+});
+
+test('an inaccessible performance clock does not disrupt page processing', t => {
+  const env = browser(t);
+  Object.defineProperty(env.window.performance, 'now', { value() { throw Error('disabled'); } });
+  env.window.__INITIAL_STATE__ = { [FLAG]: false };
+  assert.equal(lastRow(env, 'walk performance:').full.totalMs, 0);
+  assert.equal(diagnostics(env).status, 'ACTIVE');
+});
+
+// Drive only the page's timeouts, leaving native Promise and MutationObserver
+// scheduling intact. Test the real page caps without waiting 30 seconds.
+function simulateTime(w) {
+  const pending = new Map();
+  let now = Date.now(), seq = 0;
+  w.Date.now = () => now;
+  w.setTimeout = (fn, ms, ...args) => {
+    const id = ++seq;
+    pending.set(id, { at: now + (ms || 0), fn: () => fn(...args) });
+    return id;
+  };
+  w.clearTimeout = id => pending.delete(id);
+  return async ms => {
+    await settle();
+    const until = now + ms;
+    for (let steps = 0; ; steps++) {
+      const next = [...pending].sort((a, b) => a[1].at - b[1].at)[0];
+      if (!next || next[1].at > until) break;
+      assert.ok(steps < 1500, 'timer loop did not settle');
+      pending.delete(next[0]);
+      now = next[1].at;
+      next[1].fn();
+      await settle();
+    }
+    now = until;
+  };
+}
+
+function cachedQuote(id = XQ_QUOTED) {
+  const v = quotedTweetPayload().data.tweetResult.result.tweet;
+  v.rest_id = id;
+  return { t: Date.now() - 1000, v };
+}
+
+test('unknown account uses memory only and legacy unscoped cards are discarded', async t => {
+  let advance;
+  const env = browser(t, w => {
+    advance = simulateTime(w);
+    mockFetch(w);
+    w.localStorage.setItem('nox-xq-cache-v3', JSON.stringify({ [XQ_QUOTED]: cachedQuote() }));
+  });
+  const storage = env.window.localStorage;
+  assert.equal(storage.getItem('nox-xq-cache-v3'), null);
+  await seedTemplate(env.window);
+  env.window.__INITIAL_STATE__ = omittedQuotePayload();
+  const article = renderQuotedArticle(env);
+  await advance(1000);
+  assert.ok(article.querySelector('.nox-quoted'));
+  assert.equal(diagnostics(env).xq.requests, 1);
+  assert.equal(Object.keys(storage).some(k => k.startsWith('nox-xq-cache')), false);
+});
+
+test('another account cannot restore a cached quote, and expired or corrupt cards are pruned', async t => {
+  let advance;
+  const env = accountBrowser(t, w => {
+    advance = simulateTime(w);
+    w.localStorage.setItem('nox-xq-cache-v4:20002', JSON.stringify({ [XQ_QUOTED]: cachedQuote() }));
+    w.localStorage.setItem(ACCOUNT_CACHE, JSON.stringify({
+      3: cachedQuote('3'), 4: null, 5: { ...cachedQuote('5'), t: Date.now() - 86401000 },
+      6: cachedQuote('7'), 8: { ...cachedQuote('8'), t: Date.now() + 100000 }
+    }));
+  });
+  env.window.__INITIAL_STATE__ = omittedQuotePayload();
+  const article = renderQuotedArticle(env);
+  await advance(1000);
+  assert.equal(article.querySelector('.nox-quoted'), null);
+  assert.equal(env.window.localStorage.getItem('nox-xq-cache-v4:20002'), null);
+  assert.deepEqual(Object.keys(JSON.parse(env.window.localStorage.getItem(ACCOUNT_CACHE))), ['3']);
+});
+
+test('account change removes rendered cards and rejects late replies even if fetch ignores abort', async t => {
+  let advance, finish, signal;
+  const env = accountBrowser(t, w => {
+    advance = simulateTime(w);
+    w.fetch = async (url, init) => {
+      if (!init || init.credentials !== 'include') return new w.Response('{}');
+      signal = init.signal;
+      return new Promise(resolve => { finish = () => resolve(new w.Response(JSON.stringify(quotedTweetPayload()))); });
+    };
+    w.localStorage.setItem(ACCOUNT_CACHE, JSON.stringify({ '777': cachedQuote('777') }));
+  });
+  const w = env.window;
+  await seedTemplate(w);
+  w.__INITIAL_STATE__ = [omittedQuotePayload(), { rest_id: '888', legacy: { quoted_status_id_str: '777' } }];
+  const late = renderQuotedArticle(env);
+  const ready = renderQuotedArticle(env);
+  ready.querySelector('a').href = '/p/status/888';
+  await advance(500);
+  assert.ok(ready.querySelector('.nox-quoted'));
+  assert.ok(signal);
+  setAccount(w, '20002');
+  w.dispatchEvent(new w.Event('focus'));
+  await advance(500);
+  assert.equal(ready.querySelector('.nox-quoted'), null);
+  assert.equal(signal.aborted, true);
+  finish();
+  await advance(1000);
+  assert.equal(late.querySelector('.nox-quoted'), null);
+  assert.doesNotMatch(late.textContent, /Loading/);
+  assert.equal(w.localStorage.getItem(ACCOUNT_CACHE), null);
+  assert.equal(w.localStorage.getItem('nox-xq-cache-v4:20002'), null);
+});
+
+test('unsafe URLs, userinfo, ports, path lookalikes and duplicate variables never become templates', async t => {
+  const suffix = '/i/api/graphql/TEST/TweetResultByRestId?variables=%7B%7D';
+  const env = browser(t, w => {
+    w.localStorage.setItem('nox-xq-template', 'https://example.org' + suffix);
+    w.localStorage.setItem('nox-xq-template-detail', 'https://x.com' + suffix);
+    w.fetch = async () => new w.Response('{}');
+  });
+  for (const url of ['https://x.com.example.org' + suffix, 'https://x.com:9443' + suffix,
+    'http://x.com' + suffix, 'https://user@x.com' + suffix, 'https://x.com/?path=' + suffix,
+    'https://x.com' + suffix.replace('Id?', 'Id.extra?'), 'https://x.com' + suffix + '&variables=%7B%7D',
+    'https://x.com' + suffix.replace('%7B%7D', 'null'), 'https://x.com' + suffix.replace('%7B%7D', '[]')]) {
+    await env.window.fetch(url);
+  }
+  await env.window.fetch('https://x.com' + suffix, { method: 'POST' });
+  assert.equal(env.window.localStorage.getItem('nox-xq-template'), null);
+  assert.equal(env.window.localStorage.getItem('nox-xq-template-detail'), null);
+  assert.equal(diagnostics(env).xq.templateSeen, false);
+});
+
+test('saved templates keep supported options and omit original post ID, URL extras and headers', async t => {
+  const env = browser(t, w => { mockFetch(w); });
+  const params = new URLSearchParams({
+    variables: JSON.stringify({ tweetId: '1234567890', withCommunity: true }),
+    features: '{"enabled":false}', fieldToggles: '{"a":true}', tracking: 'private-query'
+  });
+  await env.window.fetch('/i/api/graphql/QID_1-2/TweetResultByRestId?' + params + '#private-fragment',
+    { headers: { authorization: 'private-token', 'x-csrf-token': 'private-csrf' } });
+  const raw = env.window.localStorage.getItem('nox-xq-template');
+  assert.ok(raw);
+  assert.doesNotMatch(decodeURIComponent(raw), /private|1234567890|tweetId/);
+  const saved = new URL(raw);
+  assert.deepEqual(JSON.parse(saved.searchParams.get('variables')), { withCommunity: true });
+  assert.deepEqual(JSON.parse(saved.searchParams.get('features')), { enabled: false });
+  assert.deepEqual(JSON.parse(saved.searchParams.get('fieldToggles')), { a: true });
+});
+
+test('unsafe links in cached cards are inert and avatars cannot point at third-party hosts', async t => {
+  let advance;
+  const env = accountBrowser(t, w => {
+    advance = simulateTime(w);
+    const entry = cachedQuote(), user = entry.v.core.user_results.result;
+    user.avatar.image_url = 'https://example.org/avatar';
+    user.core.screen_name = '/example.org';
+    entry.v.legacy.full_text = 'text';
+    entry.v.legacy.entities = { urls: [{ indices: [0, 4], display_url: 'text', expanded_url: 'javascript:void(0)' }] };
+    w.localStorage.setItem(ACCOUNT_CACHE, JSON.stringify({ [XQ_QUOTED]: entry }));
+  });
+  env.window.__INITIAL_STATE__ = omittedQuotePayload();
+  const article = renderQuotedArticle(env);
+  await advance(600);
+  const card = article.querySelector('.nox-quoted');
+  assert.ok(card);
+  assert.equal(card.querySelector('.nqx-text').textContent, 'text');
+  assert.equal(card.querySelector('.nqx-text a, .nqx-avatar'), null);
+  for (const link of card.querySelectorAll('a')) assert.equal(link.origin, 'https://x.com');
+});
+
+test('a fallback 429 stops both queries and keeps the degraded indicator through unrelated success', async t => {
+  let advance;
+  const calls = [];
+  const env = browser(t, w => {
+    advance = simulateTime(w);
+    w.fetch = async (url, init) => {
+      if (!init || init.credentials !== 'include') return new w.Response('{}');
+      calls.push({ url, at: w.Date.now(), redirect: init.redirect });
+      return new w.Response('{}', { status: url.includes('TweetDetail') ? 429 : 200 });
+    };
+  });
+  const w = env.window;
+  await seedTemplate(w);
+  await seedDetailTemplate(w);
+  w.__INITIAL_STATE__ = omittedQuotePayload();
+  const first = renderQuotedArticle(env);
+  await advance(1000);
+  const next = renderQuotedArticle(env);
+  next.querySelector('a').href = '/p/status/222';
+  w.__INITIAL_STATE__ = { rest_id: '222', legacy: { quoted_status_id_str: '999' } };
+  w.__INITIAL_STATE__ = { [FLAG]: false };
+  await advance(1500);
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(call => call.redirect === 'error'));
+  assert.ok(calls[1].at - calls[0].at >= 200);
+  const d = diagnostics(env);
+  assert.equal(d.xq.stopped, true);
+  assert.equal(d.xq.lastError.status, 429);
+  assert.equal(d.xq.failed, 1);
+  assert.equal(d.xq.gone, 0);
+  assert.equal(d.status, 'DEGRADED');
+  assert.equal(env.document.getElementById('nox-indicator').dataset.state, 'warn');
+  for (const article of [first, next]) assert.match(article.textContent, /This post is unavailable/);
+});
+
+test('the shared limit counts actual requests, including fallbacks, with no permanently loading notices', async t => {
+  let advance;
+  const calls = [];
+  const env = browser(t, w => {
+    advance = simulateTime(w);
+    w.fetch = async (url, init) => {
+      if (init && init.credentials === 'include') calls.push({ url, at: w.Date.now() });
+      return new w.Response('{}');
+    };
+  });
+  await seedTemplate(env.window);
+  await seedDetailTemplate(env.window);
+  const posts = Array.from({ length: 35 }, (_, i) => {
+    const id = String(200 + i);
+    const article = renderQuotedArticle(env);
+    article.querySelector('a').href = '/p/status/' + id;
+    return { rest_id: id, legacy: { quoted_status_id_str: String(900 + i) } };
+  });
+  env.window.__INITIAL_STATE__ = posts;
+  await advance(20000);
+  assert.equal(calls.length, 60);
+  assert.ok(calls.some(c => c.url.includes('TweetDetail')));
+  assert.ok(calls.slice(1).every((c, i) => c.at - calls[i].at >= 200));
+  const d = diagnostics(env);
+  assert.equal(d.xq.requests, 60);
+  assert.equal(d.xq.failed, 0);
+  assert.equal(d.status, 'DEGRADED');
+  assert.equal(env.document.querySelector('[data-nox-pending]'), null);
+});
+
+test('a request timeout aborts fetch, releases the slot and restores the notice', async t => {
+  let advance, signal;
+  const env = browser(t, w => {
+    advance = simulateTime(w);
+    w.fetch = async (url, init) => {
+      if (!init || init.credentials !== 'include') return new w.Response('{}');
+      signal = init.signal;
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+    };
+  });
+  await seedTemplate(env.window);
+  env.window.__INITIAL_STATE__ = omittedQuotePayload();
+  const article = renderQuotedArticle(env);
+  await advance(29000);
+  assert.equal(signal.aborted, false);
+  await advance(2000);
+  assert.equal(signal.aborted, true);
+  assert.match(article.textContent, /This post is unavailable/);
+  const d = diagnostics(env);
+  assert.equal(d.xq.requests, 1);
+  assert.equal(d.xq.failed, 1);
+  assert.equal(d.xq.lastError.detail, 'Request timed out');
+  assert.equal(d.status, 'DEGRADED');
+});
+
+test('malformed responses stay out of diagnostics and a transient 5xx preserves the template', async t => {
+  for (const status of [200, 503]) {
+    let advance;
+    const env = browser(t, w => {
+      advance = simulateTime(w);
+      w.fetch = async () => new w.Response('secret-body-should-not-be-logged', { status });
+    });
+    await seedTemplate(env.window);
+    env.window.__INITIAL_STATE__ = omittedQuotePayload();
+    renderQuotedArticle(env);
+    await advance(1000);
+    const d = diagnostics(env);
+    assert.equal(d.xq.failed, 1);
+    assert.equal(d.xq.lastError.detail, status === 200 ? 'Invalid JSON response' : 'HTTP 503');
+    assert.ok(env.window.localStorage.getItem('nox-xq-template'));
+    assert.doesNotMatch(JSON.stringify(env.logs), /secret-body/);
+    assert.doesNotMatch(env.document.getElementById('nox-diagnostics').textContent, /secret-body/);
+  }
+});
+
+test('disabling the resolver clears only quote card caches and leaves unrelated site data intact', t => {
+  const env = accountBrowser(t, w => {
+    w.localStorage.setItem('nox-experimental-quotes', '0');
+    w.localStorage.setItem('nox-xq-cache-v3', '{}');
+    w.localStorage.setItem(ACCOUNT_CACHE, JSON.stringify({ [XQ_QUOTED]: cachedQuote() }));
+    w.localStorage.setItem('other-site-data', 'keep');
+  });
+  const storage = env.window.localStorage;
+  assert.equal(storage.getItem(ACCOUNT_CACHE), null);
+  assert.equal(storage.getItem('nox-xq-cache-v3'), null);
+  assert.equal(storage.getItem('other-site-data'), 'keep');
+  assert.equal(storage.getItem('nox-experimental-quotes'), '0');
+});
+
+test('without a readable account marker a changed session invalidates in-memory cards', async t => {
+  let advance;
+  const env = browser(t, w => {
+    Object.defineProperty(w.document, 'cookie', { get() { throw Error('blocked'); } });
+    advance = simulateTime(w);
+    mockFetch(w);
+  });
+  const w = env.window;
+  await seedTemplate(w);
+  w.__INITIAL_STATE__ = omittedQuotePayload();
+  const article = renderQuotedArticle(env);
+  await advance(800);
+  assert.ok(article.querySelector('.nox-quoted'));
+  await w.fetch('https://x.com/i/api/graphql/OTHER/UserByScreenName?variables=%7B%7D', {
+    headers: { authorization: 'Bearer BBBB', 'x-csrf-token': 'other-session' }
+  });
+  await advance(500);
+  assert.equal(article.querySelector('.nox-quoted'), null);
+  assert.match(article.textContent, /This post is unavailable/);
+  assert.equal(Object.keys(w.localStorage).some(k => k.startsWith('nox-xq-cache')), false);
+  assert.doesNotMatch(JSON.stringify(w.localStorage), /other-session|ct0value|Bearer/);
+});
+
+test('an XHR opened under an earlier account cannot reintroduce its request metadata after a switch', async t => {
+  let advance, calls;
+  const env = accountBrowser(t, w => {
+    advance = simulateTime(w);
+    calls = mockFetch(w);
+    w.XMLHttpRequest = class { open() {} setRequestHeader() {} send() {} };
+  });
+  const w = env.window;
+  const xhr = new w.XMLHttpRequest();
+  xhr.open('GET', 'https://x.com/i/api/graphql/ABC/TweetResultByRestId?variables=%7B%7D');
+  xhr.setRequestHeader('authorization', 'old');
+  xhr.setRequestHeader('x-csrf-token', 'old-account-value');
+  setAccount(w, '20002');
+  xhr.send();
+  w.__INITIAL_STATE__ = omittedQuotePayload();
+  renderQuotedArticle(env);
+  await advance(1000);
+  assert.equal(calls.length, 0);
+  assert.equal(w.localStorage.getItem('nox-xq-template'), null);
+  assert.equal(diagnostics(env).xq.templateSeen, false);
+});
+
+test('an account switch closes a detached video menu and retires its player', async t => {
+  let advance;
+  const env = accountBrowser(t, w => {
+    advance = simulateTime(w);
+    mockFetch(w, { video: true });
+  });
+  const w = env.window;
+  await seedTemplate(w);
+  w.__INITIAL_STATE__ = omittedQuotePayload();
+  const article = renderQuotedArticle(env);
+  await advance(800);
+  const video = article.querySelector('video');
+  article.querySelector('[aria-label="Settings"]').click();
+  assert.ok(env.document.querySelector('.nqx-pop.nqx-open'));
+  w.document.cookie = 'twid=; max-age=0; path=/';
+  env.document.dispatchEvent(new w.Event('visibilitychange'));
+  await advance(400);
+  assert.equal(env.document.querySelector('.nqx-pop.nqx-open'), null);
+  assert.equal(video.hasAttribute('src'), false);
+  assert.equal(article.querySelector('.nox-quoted'), null);
+  assert.match(article.textContent, /This post is unavailable/);
+});
+
+test('metadata, fallback version and package manifests agree', () => {
+  const pkg = require('../package.json'), lock = require('../package-lock.json');
+  assert.equal(source.match(/^\/\/ @version\s+(\S+)$/m)[1], pkg.version);
+  assert.equal(source.match(/let VERSION = '([^']+)'/)[1], pkg.version);
+  assert.equal(lock.version, pkg.version);
+  assert.equal(lock.packages[''].version, pkg.version);
+});
+
+test('a quote without request metadata times out only after its article appears', async t => {
+  let advance;
+  const env = browser(t, w => { advance = simulateTime(w); });
+  env.window.__INITIAL_STATE__ = omittedQuotePayload();
+  await advance(60000);
+  const article = renderQuotedArticle(env);
+  await advance(1000);
+  assert.equal(diagnostics(env).xq.failed, 0);
+  await advance(31000);
+  const d = diagnostics(env);
+  assert.equal(d.xq.requests, 0);
+  assert.equal(d.xq.failed, 1);
+  assert.equal(d.xq.gone, 0);
+  assert.equal(d.status, 'DEGRADED');
+  assert.match(article.textContent, /This post is unavailable/);
 });

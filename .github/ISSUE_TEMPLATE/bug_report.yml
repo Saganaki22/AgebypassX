@@ -1,5 +1,5 @@
 name: Bug report
-description: Something does not work as described. The status dot prints diagnostics that show which path stopped working, so please include them.
+description: Report a problem and include the summary from the status dot.
 title: "[Bug] "
 labels:
   - bug
@@ -8,7 +8,7 @@ body:
     attributes:
       value: |
         Thanks for taking the time to report this.
-        What makes a report actionable: what happened, the steps to reproduce it, and the diagnostics the status dot prints to the console.
+        Include what happened, the steps to reproduce it and the diagnostic summary from the status dot.
 
   - type: textarea
     id: what-happened
@@ -89,7 +89,9 @@ body:
       label: Status indicator
       description: The dot in the top-right corner of X. If it is hidden, press Alt + . to show it.
       options:
+        - Grey (waiting)
         - Green
+        - Orange (degraded)
         - Red
         - No dot
     validations:
@@ -99,7 +101,7 @@ body:
     id: diagnostics
     attributes:
       label: Diagnostics
-      description: "Click the status dot to print the full diagnostics to the console, then paste them here: gate hits, walks over budget, flags found, flags changed, flag process/write failures, birthdate, related keys, and any `[Nox]` errors."
+      description: "Click the dot and choose Copy diagnostics. Review the summary before pasting it here. For older versions, include the status and counters only. Leave out cookies, request headers, account names and links."
       render: text
     validations:
       required: true

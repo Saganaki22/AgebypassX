@@ -1,8 +1,8 @@
-# 🛡️ AgebypassX v2.5.2
+# 🛡️ AgebypassX v2.5.3 (unreleased)
 
 **English** | [简体中文](README-ZH.md)
 
-*Last updated: December 7, 2026*
+*Last updated December 17, 2026*
 
 A lightweight Tampermonkey userscript designed to modify X/Twitter's client-side age and sensitive-media state directly in the browser.
 
@@ -16,7 +16,16 @@ If AgebypassX is useful to you, please consider supporting the work that keeps i
 
 Really appreciate you all. We are doing this to fight censorship.
 
-## What's new in 2.5.2: insurance and clearer diagnostics
+## What's new in 2.5.3
+
+- The status dot starts **grey** while waiting for relevant data. **Green** means the script has processed relevant data, **orange** signals a partial problem, and **red** signals an internal error. Click the dot to see the reason.
+- **Copy diagnostics** prepares a summary of the version, health, counters and timing data for bug reports. It leaves out error text, account details, links and post content.
+- Quote cards are isolated by account when an account ID is available. Otherwise the resolver keeps cards in memory for the current page. See [Privacy](#privacy) for switch detection and its limits.
+- The resolver checks request destinations and applies the same timeout, spacing and request cap to both queries. Performance figures now show how long the script spent processing data on this page.
+
+All **112 simulated tests passed**. This build has not been checked on live X. See the [test report](TEST-RESULTS.md) for coverage and limitations.
+
+## Changes in 2.5.2
 
 2.5.2 changes nothing you should be able to see on today's X. It closes ways the script could silently stop working if X changes how it delivers data, and it makes two kinds of silent miss visible in the console. Everything that worked in 2.5.1 works the same way.
 
@@ -45,8 +54,8 @@ Everything else in AgebypassX is passive. It edits data X already sent and never
 ### What it does
 
 1. **Detects** every quote that arrived withheld (empty result, null, missing field, or a tombstone) and remembers which parent post it belongs to. The notice is replaced at once with a neutral *"Loading…"* label so the card never looks broken while it resolves.
-2. **Learns the request from the page itself.** X's current build issues GraphQL over `XMLHttpRequest`. The resolver watches the page's own calls and records the exact shape of the two queries it needs, `TweetResultByRestId` and `TweetDetail`, including the query id and feature set, which X rotates, and the authorisation headers. Nothing about them is hard-coded.
-3. **Replays that request** with only the tweet id swapped, runs the result through the normal patcher (so any interstitial or blur on the fetched post is cleared like everywhere else), and **renders a card** where the notice was. If the first query comes back empty it falls back to `TweetDetail` (the request X itself makes when you click through), which is what tells a withheld post apart from a deleted one.
+2. **Learns the query settings** for `TweetResultByRestId` and `TweetDetail` from the page's GraphQL requests. Session headers stay in memory.
+3. **Requests the quoted post** using its ID. If the first query is empty and a `TweetDetail` template is available, the resolver tries that query too. A successful result replaces the notice with a card. An empty result alone cannot tell you why a post is unavailable.
 4. **Remembers the result** across reloads (one day, up to 150 posts, only the fields the card renders) so a refresh does not re-fetch everything, and so the cards are put straight back when X rebuilds the timeline on in-app navigation.
 
 The cards are built to match X's own, because the point is that you should not be able to tell:
@@ -59,15 +68,14 @@ The cards are built to match X's own, because the point is that you should not b
 
 ### Politeness and safety
 
-- At most **3 requests in flight**, spaced **200 ms** apart, capped at **60 per page**. A `429` stops the resolver for the rest of that page load, and anything still waiting is given X's own text back rather than left on *"Loading…"*.
-- The only things stored are **non-secret build details** (the query id and feature set, and the trimmed post data). No authorisation header or cookie is ever written to storage; those are re-learned from X's own traffic on every load.
-- Deleted posts, suspended accounts and protected posts all come back empty from X. They are counted as **unavailable**, not as failures: they are not something the script can or should show.
+- Both queries share a limit of **3 requests in flight**, **200 ms** between starts and **60 requests per page**. Each request times out after **30 seconds**. A `429` from either query stops new requests until reload.
+- **Unavailable** means no post was returned. **Failed** covers request or rendering errors. The console's `experimental quotes` entry counts outgoing resolver requests separately from successfully fetched posts.
 - **Opt out** with `localStorage['nox-experimental-quotes'] = '0'`. The console's startup line then ends without `experimental quotes: on`.
 
 ### Limits
 
 - It is a **DOM overlay**. Nothing is injected into X's own store; X is never made aware of these cards, and a rebuild of the timeline re-renders them from cache.
-- It depends on **what X's page happens to request**. On a cold timeline load X does not call `TweetResultByRestId`, so the resolver uses the shape it learned on an earlier load; if X rotates the query id, a stale shape is discarded on the first `4xx` and re-learned from the next real call.
+- It depends on **what the page requests**. After a reload the resolver can reuse a saved template. A `4xx` response other than `429` invalidates the affected template until the page supplies a fresh one.
 - It does not bypass anything a permalink cannot show. If X will not serve the post to your account, the card stays *"This post is unavailable."*, correctly.
 ## What's new in 2.5.0
 
@@ -113,7 +121,7 @@ Because none of this is documented, every X build can change the picture, and fi
 
 ---
 
-AgebypassX v2.5.2 uses a **multi-layer state interception system** covering:
+AgebypassX v2.5.3 uses a **multi-layer state interception system** covering:
 
 - `window.__INITIAL_STATE__`
 - `Object.assign`
@@ -124,7 +132,7 @@ AgebypassX v2.5.2 uses a **multi-layer state interception system** covering:
 
 On every one of those paths it applies two kinds of patches: the legacy **feature-flag** writes described below, and the **per-content media** writes that do most of the work on the current build.
 
-The script runs entirely inside your browser. It does not send data to external servers, include analytics or tracking, or directly modify your X/Twitter account. The quoted-post resolver is the one exception to "never makes a request": it calls X's own API, as the session you are already signed in as, and nothing else.
+The script runs in your browser. The optional quoted-post resolver makes signed-in requests to X and loads card media from X's servers. See [Privacy](#privacy) for storage and network details.
 
 > **Note:** Current versions do **not** use webpack chunk interception. Modern AgebypassX releases work by intercepting and patching application state and parsed response data before X's frontend consumes it.
 
@@ -137,7 +145,7 @@ The script runs entirely inside your browser. It does not send data to external 
 1. Install **Tampermonkey** or another compatible userscript manager.
 2. Install the **AgebypassX** userscript.
 3. Open or reload **X/Twitter**.
-4. A small **green status dot** should appear in the upper-right corner.
+4. A small [status dot](#status-indicator) appears in the upper-right corner. It starts grey and changes as the script processes data.
 
 The script runs at:
 
@@ -151,20 +159,21 @@ so its hooks are installed as early as possible.
 
 ## Privacy
 
-AgebypassX is designed to operate entirely locally.
+The quoted-post resolver is **on by default**. It uses your signed-in session to request quoted posts from X. Cards can load images and videos from X's media hosts. The script has no analytics or tracking service and does not change your authentication cookies.
 
-The script:
+**Request safeguards**
 
-- Does **not** send browsing data anywhere.
-- Does **not** contact external APIs or servers.
-- Does **not** contain analytics.
-- Does **not** contain advertisements.
-- Does **not** contain telemetry or tracking.
-- Does **not** directly modify your X/Twitter account.
-- Does **not** modify authentication cookies.
-- Stores three things in `localStorage`: the indicator visibility preference, the quoted-post resolver's non-secret request shapes and trimmed post data, and (since 2.5.2) the names of candidate related keys. Nothing else is stored, and no authorisation header or cookie ever is.
+- Both freshly observed and saved request templates must use HTTPS on `x.com`, `api.x.com`, `twitter.com` or `api.twitter.com` and match one of the two supported GraphQL operations. Resolver requests reject redirects.
+- The resolver saves the query path, variables without the original post ID, features and field toggles. It omits other query parameters and fragments. It keeps authorisation and CSRF headers in memory only.
+- The related-key scanner logs names only. Quote errors report an HTTP status or a short description without copying response text into diagnostics.
 
-Everything happens inside the browser through the userscript.
+**Account changes and local storage**
+
+The site's `localStorage` holds display preferences, candidate key names, query templates and cached quote cards. Cards can include post text, author information and media links. With a readable numeric account ID from the `twid` cookie, the resolver includes that ID in the cache key. It restores at most 150 cards up to 24 hours old. It discards the old shared cache and removes inactive accounts' card caches.
+
+When the resolver detects a switch, it clears old cards, cancels pending requests and discards late replies. It checks the account during request and card processing, on page focus and visibility changes, and on supported cookie change events. If the ID is unavailable, cards stay in memory. In that case, a switch within the page may go undetected until the resolver observes different session headers. This separation prevents accidental reuse by the script. Site storage remains accessible to scripts on the same origin.
+
+To disable quote requests, set `localStorage['nox-experimental-quotes'] = '0'` and reload. This also clears existing card caches.
 
 The full source code is available for inspection.
 
@@ -240,7 +249,7 @@ The patcher searches relevant state objects with an iterative depth-first walk a
 
 ### Per-Content Media Patching
 
-X's current build labels individual posts instead of relying on those switches. AgebypassX 2.5.2 patches that data directly.
+X's current build labels individual posts instead of relying on those switches. AgebypassX 2.5.3 patches that data directly.
 
 The age-verification gate (the **Show** button):
 
@@ -285,7 +294,7 @@ or occasionally:
 1
 ```
 
-AgebypassX v2.5.2 preserves the original representation when applying the desired boolean state.
+AgebypassX v2.5.3 preserves the original representation when applying the desired boolean state.
 
 Examples:
 
@@ -514,7 +523,9 @@ On the December 2026 X build every payload arrived through `JSON.parse`, so this
 
 AgebypassX is designed to avoid blindly scanning everything X creates.
 
-Version 2.5.2 retains the iterative traversal introduced in 2.4.1. Its walkers also go inside `Map` and `Set` values, which have no enumerable keys of their own and were previously treated as empty. No real-world speed improvement has been measured. Hook counters show how often patching is attempted, not how much CPU time it takes.
+Click the dot and look for `walk performance` in the console. Full and media-only scans each report the number of scans, visited objects, total time, last time, longest time, slow scans and budget stops. The panel combines these into a page summary. A scan counts as slow at **50 ms** or longer.
+
+These are elapsed times for the script's own traversal. They exclude network and rendering time. The script keeps aggregate counters in memory without recording payloads or a history of individual timings.
 
 ### Raw JSON Gate
 
@@ -540,7 +551,7 @@ Every walk is bounded by a number of objects visited, one node per object:
  50,000   media-only sweep
 ```
 
-A payload past its budget is left partly unpatched rather than allowed to hold the main thread. The cut is counted, per walk, in the console line `walks over budget`, and does not turn the indicator red. If `full` climbs during normal browsing, some content is being left unpatched and the budget should be raised.
+When a scan reaches its node limit, it stops before the next object. The dot turns orange and `walks over budget` counts the interruption. A later complete scan that encounters relevant data can clear the warning.
 
 ### Event-Driven Architecture
 
@@ -617,71 +628,35 @@ There is no evidence that this is required for current functionality, and avoidi
 
 ## Status Indicator
 
-AgebypassX displays a small status indicator in the top-right corner.
+The dot in the top-right corner describes script health for this page. It cannot confirm whether an individual photo or video is visible.
 
-### Green Dot
+| Dot | Status | Meaning |
+| --- | --- | --- |
+| ⚪ Grey | Waiting | No relevant data observed yet. Ordinary page activity leaves it grey. |
+| 🟢 Green | Active | The script processed relevant data without a current problem. |
+| 🟠 Orange | Degraded | A write failed, a scan stopped at its budget, or the quote resolver failed or reached a limit. |
+| 🔴 Red | Error | An internal hook or traversal error occurred. |
 
-**ACTIVE**
-
-The current interception and traversal system is operating without a detected traversal/hook error.
-
-A successful later gated patch can restore the indicator to green after a transient error.
-
-### Red Dot
-
-**ERROR**
-
-A hook installation or object traversal operation encountered an error.
-
-Check the browser console for messages beginning with:
-
-```text
-[Nox]
-```
-
-### Important
-
-The dot represents **hook/traversal health**.
-
-Individual feature writes which fail or do not stick are tracked separately in diagnostics and do not automatically turn the dot red.
-
-This distinction allows the script to report:
-
-```text
-Hooks operational
-```
-
-while separately showing:
-
-```text
-Specific feature write failed
-```
+A complete scan that processes relevant data without a failed write can clear a scan issue. A successful quote lookup can clear a transient quote error. The page request cap and HTTP 429 stop last until reload. Historical counts remain visible after recovery.
 
 ---
 
 ## Diagnostics
 
-Click the green or red dot to open the diagnostics panel. It shows what explains a miss on the current X, and **keeps itself up to date while open**: there is no Refresh button because none is needed. The same counters, and more detail, print to the browser console.
+Click the dot to open a live panel with the current reason, media counters, quote outcomes, write failures, interrupted scans, scan timing and the last error. Press **Escape** to close it.
 
-The panel shows, for the current page load:
+**Copy diagnostics** copies a JSON summary with the script version, current state, counts and timings. If the browser blocks clipboard access, the panel selects the summary for manual copying. The summary excludes free-form errors, discovered keys, URLs, cookies and account identifiers.
 
-```text
-Status                      Active, or Error with the count
-Media warnings removed      age-verification interstitials taken off posts
-Content blur cleared        sensitive-content blurs removed
-Quoted posts                N seen · N shown · N unavailable · N failed   (2.5.1)
-Last error                  the most recent real failure, or None
-```
+**Unavailable** means the available queries returned no post. **Failed** includes HTTP errors, timeouts, invalid JSON and cards that could not be rendered. See **Last error** for details.
 
-**"unavailable" is not a failure.** X returns nothing for a deleted post, a suspended account or a protected one; those are counted as unavailable and the card correctly keeps X's own "This post is unavailable." text. **"failed"** is reserved for requests that were refused or came back broken (a rate-limit, a `4xx`, a non-JSON body), and only those set **Last error**.
-
-When there is a last error it appears in full in a **code block** that scrolls sideways rather than overflowing. **Click it to copy** the exact text, so a bug report can paste precisely what happened.
+You can copy **Last error** separately by clicking it or pressing **Enter** or **Space** while it has focus. Review the text for private details before sharing.
 
 The console adds:
 
 ```text
 Gate-hit counters
 Walks cut off at the node budget
+Full and media-only walk performance
 Feature flags found / changed / failed
 Birthdate statistics
 Media warnings removed
@@ -864,7 +839,7 @@ interstitial
 
 Potential matches are logged once per session.
 
-Since 2.5.2 their names are also kept across loads in `localStorage['nox-related-keys-v1']`, the newest 200, so a renamed flag can be reviewed long after the load that first showed it. Only key names are stored, never the value samples the console prints.
+Since 2.5.2 the newest 200 names are kept in `localStorage['nox-related-keys-v1']` for review across loads. The scanner saves only the names.
 
 These keys are displayed as:
 
@@ -891,7 +866,7 @@ Click the status dot and open DevTools Console.
 You may see something similar to:
 
 ```text
-[Nox] diagnostics v2.5.2
+[Nox] diagnostics v2.5.3
 
 status: ACTIVE | total errors: 0
 
@@ -1028,7 +1003,7 @@ Search for:
 [Nox]
 ```
 
-You should normally see a `[Nox] v2.5.2 loaded` line, followed by a `[Nox] ready` line that points you to the dot for diagnostics. While the quoted-post resolver is on, the second line also ends with `experimental quotes: on`.
+You should normally see a `[Nox] v2.5.3 loaded` line, followed by a `[Nox] ready` line that points you to the dot for diagnostics. While the quoted-post resolver is on, the second line also ends with `experimental quotes: on`.
 
 If there are no AgebypassX messages at all, the userscript may not be executing.
 
@@ -1139,6 +1114,8 @@ Version 2.5.1 (82 tests) adds the quoted-post resolver: learning both requests t
 
 Version 2.5.2 (91 tests) adds coverage for the sixth layer (an object the browser parsed, a text response, and the media-only sweep for X API URLs only), `Map` and `Set` values, both node budgets, the `__INITIAL_STATE__` accessor being replaced, deleted, unreadable and non-configurable, and related-key names kept across loads when storage is blocked.
 
+Version 2.5.3 adds simulated account changes, stale responses, destination checks, safe card links, fallback rate limiting, timeouts, status recovery, diagnostics export and timing counters.
+
 These tests do not establish live X compatibility, visual rendering, userscript-manager injection behavior or any performance improvement on a real timeline. The userscript itself has no npm/runtime dependency; jsdom is used only for development tests.
 
 ---
@@ -1154,7 +1131,7 @@ Open DevTools and filter for:
 ### Script Startup
 
 ```text
-[Nox] v2.5.2 loaded
+[Nox] v2.5.3 loaded
 ```
 
 The userscript has started executing. A `[Nox] ready` line follows once hook installation code has completed; while the quoted-post resolver is on it ends with `experimental quotes: on`.
@@ -1189,7 +1166,7 @@ Open an issue and fill in the form:
 
 https://github.com/Saganaki22/AgebypassX/issues
 
-It asks for your browser and userscript manager, the AgebypassX version, the status indicator, and the diagnostics from the console (click the dot to print them), together with a description of what happened and the steps to reproduce.
+Include your browser and userscript manager versions, what happened, steps to reproduce it and the dot colour. Click the dot and choose **Copy diagnostics** to attach the summary.
 
 Please remove personal information from screenshots or console output before posting it publicly.
 
@@ -1234,9 +1211,15 @@ If X changes its frontend architecture or feature configuration, reports contain
 # Version History
 
 <details>
-<summary>Expand version history (v2.5.2–v1.0)</summary>
+<summary>Expand version history (v2.5.3–v1.0)</summary>
 
-## v2.5.2: current release
+## v2.5.3 (unreleased)
+
+- Isolate cached quotes by account, drop stale replies and validate saved request destinations.
+- Share request limits across both queries and stop new requests on HTTP 429.
+- Add four health states, accessible diagnostic summaries and traversal timings.
+
+## v2.5.2
 
 - Add a sixth interception layer, `XMLHttpRequest.response`, for API responses the browser parsed itself (`responseType: 'json'`), gated like `Response.json`. New `xhr` gate counter.
 - Walk inside `Map` and `Set` values in both the patcher and the structural pre-scan.

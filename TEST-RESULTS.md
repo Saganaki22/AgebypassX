@@ -1,5 +1,41 @@
 # AgebypassX validation
 
+## 2.5.3 (experimental, unreleased)
+
+On December 17, 2026, the full suite ran on Windows with Node.js 24.14.0
+and jsdom 29.1.1. It used synthetic account markers and mocked requests.
+
+| Check | Result |
+| --- | --- |
+| `npm test` | 112 passed, 0 failed, 0 skipped in 42.14 seconds |
+| `npm run check` | Passed |
+| `git diff --check` | Passed |
+| Live X or userscript manager | Not tested for 2.5.3 |
+
+The 21 additional tests cover the following risks.
+
+- **Account changes.** Old shared cache entries, other accounts' cards,
+  expired entries, late replies and stale XHR metadata are discarded.
+  The suite exercises an interrupted request, an open video menu, the
+  resolver opt-out and a page without a readable account cookie.
+- **Request boundaries.** Simulated calls cover invalid template origins
+  and paths, extra parameters, unsafe card links, redirects configured to
+  fail, malformed responses, a fallback HTTP 429 and a shared 60-request
+  limit. A simulated clock checks request spacing, timeouts and articles
+  that mount well after their data arrives.
+- **Diagnostics.** The tests check all four health states, recovery, the
+  exact fields in a copied report and the manual clipboard fallback.
+  Controlled clock readings exercise scan timing, slow scans, repeated
+  references and unavailable clocks. Both node budgets have assertions.
+- **Version consistency.** The userscript header, fallback version,
+  package manifest and lockfile must agree.
+
+These checks do not establish how a live browser exposes the account
+marker or whether a particular post renders. When the marker is unavailable,
+the script keeps cards in memory and can only detect a switch within the
+page when it observes changed session headers. The timing tests check the
+counters and make no claim about live browsing speed.
+
 ## 2.5.2 (released 2026-12-07)
 
 Run date: 2026-12-07. Environment for the simulated suite: Windows, Node.js
